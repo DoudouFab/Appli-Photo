@@ -42,6 +42,14 @@ const QUICK_PREFIXES = [
   { label: 'Anomalie', value: 'Anomalie' },
 ];
 
+function formatZoomLabel(val: number): string {
+  const rounded = Math.round(val * 10) / 10;
+  if (Math.abs(rounded - Math.round(rounded)) < 0.05) {
+    return `${Math.round(rounded)}x`;
+  }
+  return `${rounded.toFixed(1)}x`;
+}
+
 export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   activeTarget,
   settings,
@@ -81,6 +89,31 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   const [selectedRearDeviceId, setSelectedRearDeviceId] = useState<string | null>(null);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [pendingNote, setPendingNote] = useState('');
+  const [isLandscape, setIsLandscape] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia('(orientation: landscape)').matches ||
+      window.innerWidth > window.innerHeight
+    );
+  });
+  const discoveredMinZoomRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(orientation: landscape)');
+    const updateOrientation = () => {
+      setIsLandscape(mq.matches || window.innerWidth > window.innerHeight);
+    };
+    updateOrientation();
+    mq.addEventListener?.('change', updateOrientation);
+    window.addEventListener('resize', updateOrientation);
+    window.addEventListener('orientationchange', updateOrientation);
+    return () => {
+      mq.removeEventListener?.('change', updateOrientation);
+      window.removeEventListener('resize', updateOrientation);
+      window.removeEventListener('orientationchange', updateOrientation);
+    };
+  }, []);
 
   const enterFullscreen = useCallback(async () => {
     setIsFullscreen(true);
@@ -168,13 +201,13 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
           mode === 'environment' && deviceIdOverride
             ? {
                 deviceId: { exact: deviceIdOverride },
-                width: { ideal: 1920 },
-                height: { ideal: 1080 },
+                width: { ideal: 2560 },
+                height: { ideal: 1920 },
               }
             : {
                 facingMode: { ideal: mode },
-                width: { ideal: 1920 },
-                height: { ideal: 1080 },
+                width: { ideal: 2560 },
+                height: { ideal: 1920 },
               };
 
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -186,8 +219,9 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
 
         const track = stream.getVideoTracks()[0];
         const trackSettings = track?.getSettings?.();
-        if (trackSettings?.deviceId) {
-          setActiveDeviceId(trackSettings.deviceId);
+        const currentDeviceId = trackSettings?.deviceId || deviceIdOverride || null;
+        if (currentDeviceId) {
+          setActiveDeviceId(currentDeviceId);
         }
 
         // Check hardware zoom support on smartphone lens (including 0.5x / 0.6x ultra-wide)
@@ -198,6 +232,9 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
           if (caps.zoom && caps.zoom.max > caps.zoom.min) {
             const minZ = caps.zoom.min;
             const maxZ = Math.min(caps.zoom.max, 6);
+            if (currentDeviceId) {
+              discoveredMinZoomRef.current[currentDeviceId] = minZ;
+            }
             setZoomRange({
               min: minZ,
               max: maxZ,
@@ -215,7 +252,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
           }
         }
 
-        // Discover multiple physical rear cameras (e.g. 0.5x/0.6x ultra-wide lens on Android)
+        // Discover multiple physical rear cameras (e.g. 0.5x/0.6x ultra-wide lens on Android/iOS)
         if (mode === 'environment' && navigator.mediaDevices.enumerateDevices) {
           try {
             const devices = await navigator.mediaDevices.enumerateDevices();
@@ -233,16 +270,27 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
               setRearLenses(
                 backCameras.map((d, idx) => {
                   const lbl = (d.label || '').toLowerCase();
+                  const knownMinZoom = discoveredMinZoomRef.current[d.deviceId];
                   let shortLabel = `Obj. ${idx + 1}`;
-                  if (lbl.includes('0.5') || lbl.includes('ultra')) {
+                  if (
+                    lbl.includes('0.5') ||
+                    lbl.includes('0,5') ||
+                    lbl.includes('ultra') ||
+                    lbl.includes('superwide') ||
+                    lbl.includes('super wide')
+                  ) {
                     shortLabel = '0.5x';
-                  } else if (lbl.includes('0.6')) {
+                  } else if (lbl.includes('0.6') || lbl.includes('0,6')) {
                     shortLabel = '0.6x';
-                  } else if (lbl.includes('wide') && !lbl.includes('ultra')) {
-                    shortLabel = 'Grand-angle';
-                  } else if (lbl.includes('tele')) {
+                  } else if (lbl.includes('triple') || lbl.includes('dual wide') || lbl.includes('dual-wide')) {
+                    shortLabel = knownMinZoom && knownMinZoom < 1 ? `${formatZoomLabel(knownMinZoom)}+` : '0.5x–2x';
+                  } else if (lbl.includes('tele') || lbl.includes('periscope')) {
                     shortLabel = 'Télé';
-                  } else if (idx === 0) {
+                  } else if (lbl.includes('macro')) {
+                    shortLabel = 'Macro';
+                  } else if (knownMinZoom !== undefined && knownMinZoom < 1) {
+                    shortLabel = formatZoomLabel(knownMinZoom);
+                  } else if (idx === 0 || lbl.includes('wide') || lbl.includes('main')) {
                     shortLabel = '1x';
                   }
                   return { deviceId: d.deviceId, label: shortLabel };
@@ -329,7 +377,11 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
         advanced: [{ zoom: val } as MediaTrackConstraintSet],
       });
     } catch {
-      // Ignore unsupported zoom constraint
+      try {
+        await track.applyConstraints({ zoom: val } as unknown as MediaTrackConstraints);
+      } catch {
+        // Ignore unsupported zoom constraint
+      }
     }
   };
 
@@ -489,7 +541,9 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
             className={
               isFullscreen
                 ? 'fixed inset-0 z-50 bg-slate-950 w-full h-[100dvh] overflow-hidden'
-                : 'relative rounded-2xl sm:rounded-3xl overflow-hidden bg-slate-950 aspect-square max-h-[52dvh] sm:max-h-none sm:aspect-[4/3] lg:aspect-[16/10] w-full border border-slate-800'
+                : isLandscape
+                ? 'relative rounded-2xl sm:rounded-3xl overflow-hidden bg-slate-950 aspect-[16/10] max-h-[76dvh] w-full border border-slate-800'
+                : 'relative rounded-2xl sm:rounded-3xl overflow-hidden bg-slate-950 aspect-square max-h-[54dvh] sm:max-h-none sm:aspect-[4/3] w-full border border-slate-800'
             }
           >
             <video
@@ -497,7 +551,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
               playsInline
               muted
               autoPlay
-              className={`w-full h-full object-cover ${
+              className={`w-full h-full ${isFullscreen ? 'object-contain' : 'object-cover'} ${
                 cameraState === 'ready' ? 'opacity-100' : 'opacity-0'
               }`}
             />
@@ -524,9 +578,11 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
 
             {/* Top Viewfinder Quick Toggles */}
             <div
-              className={`absolute top-0 inset-x-0 flex items-start justify-between gap-2 ${
+              className={`absolute top-0 left-0 flex items-start justify-between gap-2 ${
+                isLandscape ? 'right-24 sm:right-28' : 'right-0'
+              } ${
                 isFullscreen
-                  ? 'bg-gradient-to-b from-slate-950/85 via-slate-950/45 to-transparent pt-3.5 pb-6 px-3.5 sm:px-5'
+                  ? 'bg-gradient-to-b from-slate-950/85 via-slate-950/45 to-transparent pt-3.5 pb-6 px-3.5 sm:px-5 pl-safe'
                   : 'p-3'
               }`}
             >
@@ -624,12 +680,18 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
             {/* Hardware Zoom Presets (0.5x / 0.6x / 1x / 2x) & Physical Rear Lenses */}
             {cameraState === 'ready' && (zoomRange || rearLenses.length > 1) && (
               <div
-                className={`absolute left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 max-w-[92%] ${
-                  isFullscreen ? 'bottom-28' : 'bottom-24'
+                className={`pointer-events-none absolute flex flex-col items-center gap-1.5 ${
+                  isLandscape
+                    ? isFullscreen
+                      ? 'bottom-4 pb-safe left-3 right-24 sm:right-28 pl-safe'
+                      : 'bottom-2.5 sm:bottom-3 left-3 right-24 sm:right-28'
+                    : isFullscreen
+                    ? 'bottom-28 pb-safe left-3 right-3'
+                    : 'bottom-24 left-3 right-3'
                 }`}
               >
                 {rearLenses.length > 1 && (
-                  <div className="flex items-center gap-1 px-1.5 py-1 rounded-xl bg-slate-950/75 backdrop-blur-md border border-white/15">
+                  <div className="pointer-events-auto flex flex-wrap justify-center items-center gap-1 px-1.5 py-1 rounded-xl bg-slate-950/75 backdrop-blur-md border border-white/15 max-w-full">
                     {rearLenses.map((lens) => {
                       const isCurrent =
                         selectedRearDeviceId === lens.deviceId ||
@@ -653,25 +715,26 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                 )}
 
                 {zoomRange && (
-                  <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-950/75 backdrop-blur-md text-white">
+                  <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 rounded-xl bg-slate-950/75 backdrop-blur-md border border-white/10 text-white max-w-full">
                     {zoomRange.min < 1 && (
                       <button
                         type="button"
                         onClick={() => handleZoomChange(zoomRange.min)}
-                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer ${
+                        title="Grand-angle"
+                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer shrink-0 ${
                           Math.abs(zoomValue - zoomRange.min) < 0.08
                             ? 'bg-amber-500 text-slate-950'
                             : 'bg-white/10 text-white hover:bg-white/20'
                         }`}
                       >
-                        {zoomRange.min.toFixed(1)}x
+                        {formatZoomLabel(zoomRange.min)}
                       </button>
                     )}
-                    {zoomRange.min < 1 && zoomRange.max >= 1 && (
+                    {zoomRange.max >= 1 && (zoomRange.min < 1 || zoomRange.max >= 2) && (
                       <button
                         type="button"
                         onClick={() => handleZoomChange(1)}
-                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer ${
+                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer shrink-0 ${
                           Math.abs(zoomValue - 1) < 0.15
                             ? 'bg-amber-500 text-slate-950'
                             : 'bg-white/10 text-white hover:bg-white/20'
@@ -680,7 +743,20 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                         1x
                       </button>
                     )}
-                    <ZoomIn className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    {zoomRange.max >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() => handleZoomChange(2)}
+                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer shrink-0 ${
+                          Math.abs(zoomValue - 2) < 0.2
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-white/10 text-white hover:bg-white/20'
+                        }`}
+                      >
+                        2x
+                      </button>
+                    )}
+                    <ZoomIn className="w-3.5 h-3.5 text-amber-400 shrink-0 hidden sm:block" />
                     <input
                       type="range"
                       min={zoomRange.min}
@@ -689,10 +765,10 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                       value={zoomValue}
                       onChange={(e) => handleZoomChange(Number(e.target.value))}
                       aria-label="Zoom caméra"
-                      className="w-24 sm:w-28 accent-amber-500"
+                      className="w-20 sm:w-28 accent-amber-500"
                     />
-                    <span className="text-xs font-mono tabular-nums w-9 text-right">
-                      {zoomValue.toFixed(1)}x
+                    <span className="text-xs font-mono tabular-nums w-9 text-right shrink-0">
+                      {formatZoomLabel(zoomValue)}
                     </span>
                   </div>
                 )}
@@ -701,14 +777,22 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
 
             {/* Initializing / Unavailable State */}
             {cameraState === 'initializing' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-slate-300 p-6 text-center">
+              <div
+                className={`absolute inset-0 flex flex-col items-center justify-center gap-3 text-slate-300 p-6 text-center ${
+                  isLandscape ? 'pr-24 sm:pr-28' : 'pb-24'
+                }`}
+              >
                 <Loader2 className="w-7 h-7 animate-spin text-amber-400" />
                 <span className="text-sm">Activation de l'objectif...</span>
               </div>
             )}
 
             {cameraState === 'unavailable' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 text-slate-200 p-6 text-center bg-slate-950">
+              <div
+                className={`absolute inset-0 flex flex-col items-center justify-center gap-4 text-slate-200 p-6 text-center bg-slate-950 ${
+                  isLandscape ? 'pr-24 sm:pr-28' : 'pb-24'
+                }`}
+              >
                 <AlertCircle className="w-8 h-8 text-amber-400" />
                 <p className="text-sm text-slate-300 max-w-sm">{cameraError}</p>
                 <div className="flex flex-wrap items-center justify-center gap-3">
@@ -750,20 +834,28 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
               </div>
             )}
 
-            {/* Bottom Shutter Bar inside Viewfinder (Thumb-Zone) */}
+            {/* Shutter Bar: Bottom-Center in Portrait, Right-Center in Landscape */}
             <div
-              className={`absolute bottom-0 inset-x-0 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent pt-6 sm:pt-8 px-3.5 sm:px-5 flex items-center justify-between gap-3 ${
-                isFullscreen ? 'pb-6 pb-safe' : 'pb-3 sm:pb-4'
-              }`}
+              className={
+                isLandscape
+                  ? `absolute right-0 inset-y-0 bg-gradient-to-l from-slate-950/90 via-slate-950/55 to-transparent pl-6 sm:pl-8 py-3 sm:py-4 grid grid-rows-[1fr_auto_1fr] items-center justify-items-center gap-2 ${
+                      isFullscreen ? 'pr-4 sm:pr-5 pr-safe' : 'pr-3 sm:pr-4'
+                    }`
+                  : `absolute bottom-0 inset-x-0 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent pt-6 sm:pt-8 px-3.5 sm:px-5 grid grid-cols-[1fr_auto_1fr] items-center gap-3 ${
+                      isFullscreen ? 'pb-6 pb-safe' : 'pb-3 sm:pb-4'
+                    }`
+              }
             >
-              {/* Left: Last Capture Thumbnail / Transfer shortcut */}
+              {/* Last Capture Thumbnail / Transfer shortcut */}
               <button
                 type="button"
                 onClick={() => {
                   void exitFullscreen();
                   onOpenTransfer();
                 }}
-                className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl overflow-hidden border-2 border-white/30 bg-slate-900 flex items-center justify-center shrink-0 cursor-pointer"
+                className={`w-11 h-11 sm:w-12 sm:h-12 rounded-xl overflow-hidden border-2 border-white/30 bg-slate-900 flex items-center justify-center shrink-0 cursor-pointer ${
+                  isLandscape ? 'self-start' : 'justify-self-start'
+                }`}
                 aria-label="Voir les photos capturées"
               >
                 {lastThumbUrl ? (
@@ -789,25 +881,31 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                 aria-label="Prendre une photo"
                 className={`${
                   isFullscreen
-                    ? 'w-[76px] h-[76px]'
-                    : 'w-[66px] h-[66px] sm:w-[72px] sm:h-[72px]'
-                } rounded-full border-4 border-white bg-amber-500 hover:bg-amber-400 active:scale-95 transition-transform flex items-center justify-center shadow-lg cursor-pointer disabled:opacity-60`}
+                    ? 'w-[74px] h-[74px]'
+                    : 'w-[64px] h-[64px] sm:w-[70px] sm:h-[70px]'
+                } rounded-full border-4 border-white bg-amber-500 hover:bg-amber-400 active:scale-95 transition-transform flex items-center justify-center shadow-lg cursor-pointer disabled:opacity-60 ${
+                  isLandscape ? 'self-center' : 'justify-self-center'
+                }`}
               >
                 <span
                   className={`${
                     isFullscreen
-                      ? 'w-[60px] h-[60px]'
-                      : 'w-[50px] h-[50px] sm:w-[56px] sm:h-[56px]'
+                      ? 'w-[58px] h-[58px]'
+                      : 'w-[48px] h-[48px] sm:w-[54px] sm:h-[54px]'
                   } rounded-full border-2 border-slate-950/20`}
                 />
               </button>
 
-              {/* Right: Phone Gallery Multi-Import Button */}
+              {/* Phone Gallery Multi-Import Button */}
               <button
                 type="button"
                 onClick={() => galleryInputRef.current?.click()}
                 disabled={Boolean(importingProgress)}
-                className="min-h-[44px] sm:min-h-[48px] px-3 sm:px-3.5 rounded-xl bg-slate-900/85 border border-white/20 text-white text-xs font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+                className={`rounded-xl bg-slate-900/85 border border-white/20 text-white font-semibold hover:bg-slate-800 inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-60 ${
+                  isLandscape
+                    ? 'self-end flex-col gap-0.5 px-2.5 py-2 text-[11px] min-w-[54px]'
+                    : 'justify-self-end min-h-[44px] sm:min-h-[48px] px-3 sm:px-3.5 text-xs gap-1.5'
+                }`}
                 title="Importer une ou plusieurs photos déjà présentes dans votre galerie téléphone"
               >
                 <ImagePlus className="w-4 h-4 text-amber-400" />
