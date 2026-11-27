@@ -885,20 +885,82 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2).replace('.', ',')} Go`;
 }
 
+export function sanitizePhotoPrefix(prefix: string): string {
+  return prefix
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
 export function buildPhotoFilename(prefix: string, sequence: number): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
   const datePart = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
   const timePart = `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
   const seqPart = String(sequence).padStart(2, '0');
-  const cleanPrefix = prefix
-    .trim()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '');
+  const cleanPrefix = sanitizePhotoPrefix(prefix);
 
   return cleanPrefix
     ? `${datePart}_${timePart}_${cleanPrefix}_${seqPart}.jpg`
     : `${datePart}_${timePart}_${seqPart}.jpg`;
+}
+
+const PHOTO_FILENAME_REGEX = /^(\d{8}_\d{6})_(?:(.+)_)?(\d+)(\.[^.]+)$/;
+
+export function extractPhotoFilenamePrefix(filename: string): string {
+  const match = filename.match(PHOTO_FILENAME_REGEX);
+  return match?.[2] || '';
+}
+
+export function replacePhotoFilenamePrefix(filename: string, nextPrefix: string): string {
+  const cleanPrefix = sanitizePhotoPrefix(nextPrefix);
+  const match = filename.match(PHOTO_FILENAME_REGEX);
+  if (match) {
+    const [, dateTimePart, , seqPart, ext] = match;
+    return cleanPrefix
+      ? `${dateTimePart}_${cleanPrefix}_${seqPart}${ext}`
+      : `${dateTimePart}_${seqPart}${ext}`;
+  }
+
+  const extMatch = filename.match(/^(.*?)(\.[^.]+)$/);
+  const stem = extMatch ? extMatch[1] : filename;
+  const ext = extMatch ? extMatch[2] : '.jpg';
+  const cleanStem = stem.replace(/^_+/, '') || 'photo';
+  return cleanPrefix ? `${cleanPrefix}_${cleanStem}${ext}` : `${cleanStem}${ext}`;
+}
+
+export async function renamePhotosPrefix(
+  photoIds: string[],
+  nextPrefix: string
+): Promise<Map<string, string>> {
+  const renamedMap = new Map<string, string>();
+  if (photoIds.length === 0) return renamedMap;
+
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(PHOTOS_STORE, 'readwrite');
+    const store = tx.objectStore(PHOTOS_STORE);
+    for (const id of photoIds) {
+      const req = store.get(id);
+      req.onsuccess = () => {
+        const existing = req.result as QueuedPhoto | undefined;
+        if (existing) {
+          const nextFilename = replacePhotoFilenamePrefix(existing.filename, nextPrefix);
+          renamedMap.set(id, nextFilename);
+          if (nextFilename !== existing.filename) {
+            store.put({
+              ...existing,
+              filename: nextFilename,
+            });
+          }
+        }
+      };
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+
+  return renamedMap;
 }

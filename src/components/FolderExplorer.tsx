@@ -12,6 +12,7 @@ import {
   Layers,
   Loader2,
   MessageSquareText,
+  Pencil,
   Share2,
   Trash2,
 } from 'lucide-react';
@@ -25,8 +26,10 @@ import {
   createLocalFolder,
   deleteAllLocalFolders,
   deleteLocalFolderRecursive,
+  extractPhotoFilenamePrefix,
   formatBytes,
   getDescendantIdsFromList,
+  replacePhotoFilenamePrefix,
 } from '../lib/storage';
 import { sharePhotosNativeOrDownload } from '../lib/share';
 import { FolderPrepModal } from './FolderPrepModal';
@@ -124,6 +127,7 @@ interface FolderExplorerProps {
   onMovePhotos: (photoIds: string[], target: TargetFolder) => Promise<void>;
   onUpdatePhotoNote: (photoId: string, note: string) => Promise<void>;
   onUpdateFolderNote: (folderId: string, note: string) => Promise<void>;
+  onRenamePhotosPrefix: (photoIds: string[], nextPrefix: string) => Promise<void>;
   onFoldersChanged: () => Promise<void>;
   onFoldersDeleted: (deletedIds: Set<string> | 'ALL', alsoDeletePhotos: boolean) => Promise<void>;
   onOpenCreateChantier: () => void;
@@ -131,6 +135,14 @@ interface FolderExplorerProps {
   onFeedback?: (message: string) => void;
   isOnline?: boolean;
 }
+
+const QUICK_RENAME_PREFIXES = [
+  { label: 'Vide (aucun)', value: '' },
+  { label: 'Avant', value: 'Avant' },
+  { label: 'Après', value: 'Apres' },
+  { label: 'Réseau', value: 'Reseau' },
+  { label: 'Anomalie', value: 'Anomalie' },
+];
 
 export const FolderExplorer: React.FC<FolderExplorerProps> = ({
   allFolders,
@@ -146,6 +158,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
   onMovePhotos,
   onUpdatePhotoNote,
   onUpdateFolderNote,
+  onRenamePhotosPrefix,
   onFoldersChanged,
   onFoldersDeleted,
   onOpenCreateChantier,
@@ -166,6 +179,9 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
   const [editingFolderNote, setEditingFolderNote] = useState(false);
   const [folderNoteDraft, setFolderNoteDraft] = useState('');
   const [savingFolderNote, setSavingFolderNote] = useState(false);
+  const [renamingFolderPhotos, setRenamingFolderPhotos] = useState(false);
+  const [renamePrefixDraft, setRenamePrefixDraft] = useState('');
+  const [submittingRename, setSubmittingRename] = useState(false);
 
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbSegment[]>(() =>
     selectedChantier
@@ -196,6 +212,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
     setSelectionMode(false);
     setSelectedPhotoIds(new Set());
     setConfirmDeleteSelected(false);
+    setRenamingFolderPhotos(false);
     setViewerIndex(null);
     setPhotoScopeMode('auto');
     if (selectedChantier) {
@@ -218,6 +235,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
   useEffect(() => {
     setEditingFolderNote(false);
     setFolderNoteDraft(currentFolderRecord?.note || '');
+    setRenamingFolderPhotos(false);
   }, [currentFolder.id, currentFolderRecord?.note]);
 
   const folders = useMemo(
@@ -244,6 +262,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
     setSelectionMode(false);
     setSelectedPhotoIds(new Set());
     setConfirmDeleteSelected(false);
+    setRenamingFolderPhotos(false);
     setPhotoScopeMode('auto');
   };
 
@@ -255,6 +274,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
     setSelectionMode(false);
     setSelectedPhotoIds(new Set());
     setConfirmDeleteSelected(false);
+    setRenamingFolderPhotos(false);
     setPhotoScopeMode('auto');
   };
 
@@ -961,24 +981,135 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
                 )}
 
                 {displayedPhotos.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectionMode((v) => !v);
-                      setSelectedPhotoIds(new Set());
-                      setConfirmDeleteSelected(false);
-                    }}
-                    className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                      selectionMode
-                        ? 'bg-slate-900 border-slate-900 text-white'
-                        : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
-                    }`}
-                  >
-                    {selectionMode ? 'Terminer' : 'Sélectionner'}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (renamingFolderPhotos) {
+                          setRenamingFolderPhotos(false);
+                          return;
+                        }
+                        const prefixes = Array.from(
+                          new Set(displayedPhotos.map((p) => extractPhotoFilenamePrefix(p.filename)))
+                        );
+                        setRenamePrefixDraft(prefixes.length === 1 ? prefixes[0] : '');
+                        setSelectionMode(false);
+                        setSelectedPhotoIds(new Set());
+                        setConfirmDeleteSelected(false);
+                        setRenamingFolderPhotos(true);
+                      }}
+                      className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                        renamingFolderPhotos
+                          ? 'bg-amber-500 border-amber-500 text-slate-950'
+                          : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Renommer</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingFolderPhotos(false);
+                        setSelectionMode((v) => !v);
+                        setSelectedPhotoIds(new Set());
+                        setConfirmDeleteSelected(false);
+                      }}
+                      className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                        selectionMode
+                          ? 'bg-slate-900 border-slate-900 text-white'
+                          : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
+                      }`}
+                    >
+                      {selectionMode ? 'Terminer' : 'Sélectionner'}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
+
+            {renamingFolderPhotos && displayedPhotos.length > 0 && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSubmittingRename(true);
+                  try {
+                    await onRenamePhotosPrefix(
+                      displayedPhotos.map((p) => p.id),
+                      renamePrefixDraft
+                    );
+                    setRenamingFolderPhotos(false);
+                  } finally {
+                    setSubmittingRename(false);
+                  }
+                }}
+                className="px-3 sm:px-4 py-3 bg-amber-50/60 border-b border-amber-200 space-y-2.5"
+              >
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold text-slate-950">
+                    Renommer le nom encodé sur les {displayedPhotos.length} photo(s)
+                  </div>
+                  <p className="text-[11px] text-slate-700">
+                    Modifie uniquement le mot-clé ajouté lors de la prise de photo (la date, l’heure et le numéro restent identiques).
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_RENAME_PREFIXES.map((p) => {
+                    const selected = renamePrefixDraft === p.value;
+                    return (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => setRenamePrefixDraft(p.value)}
+                        className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                          selected
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-white border border-slate-300 text-slate-800 hover:bg-slate-100'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={renamePrefixDraft}
+                    onChange={(e) => setRenamePrefixDraft(e.target.value)}
+                    placeholder="Nouveau nom (ex : Tableau_TGBT) — laisser vide pour retirer"
+                    maxLength={80}
+                    autoFocus
+                    className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-950 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="submit"
+                      disabled={submittingRename}
+                      className="min-h-[40px] px-4 rounded-xl bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      {submittingRename
+                        ? 'Renommage...'
+                        : `Appliquer (${displayedPhotos.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRenamingFolderPhotos(false)}
+                      className="min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                </div>
+
+                <div className="text-[11px] font-mono text-slate-700 truncate">
+                  Aperçu : {replacePhotoFilenamePrefix(displayedPhotos[0].filename, renamePrefixDraft)}
+                </div>
+              </form>
+            )}
 
             {selectionMode && displayedPhotos.length > 0 && (
               <div className="px-3 sm:px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">

@@ -31,6 +31,8 @@ import {
   movePhotosToFolder,
   normalizeBlobToMax15MP,
   removeDeletedFoldersFromTargets,
+  renamePhotosPrefix,
+  sanitizePhotoPrefix,
   saveActiveTarget,
   saveCaptureSettings,
   savePhotoRecord,
@@ -314,10 +316,25 @@ export function App() {
     };
   }, [pendingPcAck, handleConfirmPcAck]);
 
+  const applyActiveTarget = useCallback(
+    (nextTarget: TargetFolder | null) => {
+      if ((nextTarget?.id ?? null) !== (activeTarget?.id ?? null)) {
+        setSettings((prev) => {
+          if (!prev.prefix) return prev;
+          const nextSettings = { ...prev, prefix: '' };
+          saveCaptureSettings(nextSettings);
+          return nextSettings;
+        });
+      }
+      setActiveTarget(nextTarget);
+      saveActiveTarget(nextTarget);
+      setRecentTargets(loadRecentTargets());
+    },
+    [activeTarget?.id]
+  );
+
   const handleSelectTarget = (target: TargetFolder, launchCamera = false) => {
-    setActiveTarget(target);
-    saveActiveTarget(target);
-    setRecentTargets(loadRecentTargets());
+    applyActiveTarget(target);
     if (launchCamera) {
       setActiveTab('camera');
     }
@@ -407,6 +424,23 @@ export function App() {
     );
   };
 
+  const handleRenamePhotosPrefix = async (photoIds: string[], nextPrefix: string) => {
+    if (photoIds.length === 0) return;
+    const renamedMap = await renamePhotosPrefix(photoIds, nextPrefix);
+    setPhotos((prev) =>
+      prev.map((p) => {
+        const nextFilename = renamedMap.get(p.id);
+        return nextFilename ? { ...p, filename: nextFilename } : p;
+      })
+    );
+    const clean = sanitizePhotoPrefix(nextPrefix);
+    showToast(
+      clean
+        ? `${renamedMap.size} photo(s) renommée(s) avec « ${clean} ».`
+        : `Nom encodé retiré sur ${renamedMap.size} photo(s).`
+    );
+  };
+
   const handleImportGalleryFiles = async (target: TargetFolder, files: File[]) => {
     const pathLabel = target.pathSegments
       .filter((s) => s.id !== 'root')
@@ -456,6 +490,14 @@ export function App() {
     alsoDeletePhotos: boolean
   ) => {
     const { active, recents } = removeDeletedFoldersFromTargets(deletedFolderIds);
+    if ((active?.id ?? null) !== (activeTarget?.id ?? null)) {
+      setSettings((prev) => {
+        if (!prev.prefix) return prev;
+        const nextSettings = { ...prev, prefix: '' };
+        saveCaptureSettings(nextSettings);
+        return nextSettings;
+      });
+    }
     setActiveTarget(active);
     setRecentTargets(recents);
 
@@ -500,9 +542,7 @@ export function App() {
         { id: created.id, name: created.name },
       ],
     };
-    setActiveTarget(target);
-    saveActiveTarget(target);
-    setRecentTargets(loadRecentTargets());
+    applyActiveTarget(target);
   };
 
   const countPhotosForChantier = useCallback(
@@ -530,9 +570,7 @@ export function App() {
             { id: chantier.id, name: chantier.name },
           ],
         };
-        setActiveTarget(target);
-        saveActiveTarget(target);
-        setRecentTargets(loadRecentTargets());
+        applyActiveTarget(target);
       }
       setSelectedChantierId(chantierId);
     } else if (!activeTarget && selectedChantier) {
@@ -544,9 +582,7 @@ export function App() {
           { id: selectedChantier.id, name: selectedChantier.name },
         ],
       };
-      setActiveTarget(target);
-      saveActiveTarget(target);
-      setRecentTargets(loadRecentTargets());
+      applyActiveTarget(target);
     }
     setActiveTab('camera');
   };
@@ -842,6 +878,7 @@ export function App() {
               onMovePhotos={handleMovePhotos}
               onUpdatePhotoNote={handleUpdatePhotoNote}
               onUpdateFolderNote={handleUpdateFolderNote}
+              onRenamePhotosPrefix={handleRenamePhotosPrefix}
               onFoldersChanged={refreshFolders}
               onFoldersDeleted={handleFoldersDeleted}
               onOpenCreateChantier={() => setCreatingChantierTab(true)}
@@ -862,6 +899,7 @@ export function App() {
               totalStoredPhotos={totalCount}
               onUpdateSettings={handleUpdateSettings}
               onPhotoCaptured={handlePhotoCaptured}
+              onRenameFolderPhotos={handleRenamePhotosPrefix}
               onChangeFolder={() => setActiveTab('folders')}
               onOpenTransfer={() => setActiveTab('queue')}
             />

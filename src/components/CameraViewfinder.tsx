@@ -10,6 +10,7 @@ import {
   Maximize2,
   MessageSquareText,
   Minimize2,
+  Pencil,
   RefreshCw,
   Stamp,
   SwitchCamera,
@@ -19,8 +20,10 @@ import { CaptureSettings, QueuedPhoto, TargetFolder } from '../types';
 import {
   buildPhotoFilename,
   drawCornerStamp,
+  extractPhotoFilenamePrefix,
   MAX_PHOTO_MEGAPIXELS,
   normalizeBlobToMax15MP,
+  replacePhotoFilenamePrefix,
 } from '../lib/storage';
 
 interface CameraViewfinderProps {
@@ -30,6 +33,7 @@ interface CameraViewfinderProps {
   totalStoredPhotos: number;
   onUpdateSettings: (next: CaptureSettings) => void;
   onPhotoCaptured: (blob: Blob, filename: string, note?: string) => Promise<void>;
+  onRenameFolderPhotos?: (photoIds: string[], nextPrefix: string) => Promise<void>;
   onChangeFolder: () => void;
   onOpenTransfer: () => void;
 }
@@ -57,6 +61,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   totalStoredPhotos,
   onUpdateSettings,
   onPhotoCaptured,
+  onRenameFolderPhotos,
   onChangeFolder,
   onOpenTransfer,
 }) => {
@@ -89,6 +94,9 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   const [selectedRearDeviceId, setSelectedRearDeviceId] = useState<string | null>(null);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [pendingNote, setPendingNote] = useState('');
+  const [renamingFolderPhotos, setRenamingFolderPhotos] = useState(false);
+  const [renamePrefixDraft, setRenamePrefixDraft] = useState('');
+  const [submittingRename, setSubmittingRename] = useState(false);
   const [isLandscape, setIsLandscape] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -97,6 +105,12 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
     );
   });
   const discoveredMinZoomRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    setSessionCount(0);
+    setPendingNote('');
+    setRenamingFolderPhotos(false);
+  }, [activeTarget?.id]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -428,7 +442,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
 
       if (!blob) throw new Error('Impossible de générer le fichier JPEG.');
 
-      const nextSeq = sessionCount + 1;
+      const nextSeq = Math.max(sessionCount, recentSessionPhotos.length) + 1;
       setSessionCount(nextSeq);
       const filename = buildPhotoFilename(settings.prefix, nextSeq);
       const cleanNote = pendingNote.trim();
@@ -967,6 +981,9 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                 placeholder="Mot-clé libre (ex: Tableau_TGBT)"
                 className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
               />
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                Remis à vide automatiquement lorsque vous changez de dossier.
+              </p>
             </div>
 
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
@@ -1031,14 +1048,90 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
           <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-900">Photos classées</h3>
-              <button
-                type="button"
-                onClick={onOpenTransfer}
-                className="text-xs font-medium text-sky-700 hover:underline cursor-pointer"
-              >
-                Transférer
-              </button>
+              <div className="flex items-center gap-2.5">
+                {recentSessionPhotos.length > 0 && onRenameFolderPhotos && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (renamingFolderPhotos) {
+                        setRenamingFolderPhotos(false);
+                        return;
+                      }
+                      const prefixes = Array.from(
+                        new Set(recentSessionPhotos.map((p) => extractPhotoFilenamePrefix(p.filename)))
+                      );
+                      setRenamePrefixDraft(
+                        prefixes.length === 1 ? prefixes[0] : settings.prefix
+                      );
+                      setRenamingFolderPhotos(true);
+                    }}
+                    className="text-xs font-semibold text-amber-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>Renommer</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenTransfer}
+                  className="text-xs font-medium text-sky-700 hover:underline cursor-pointer"
+                >
+                  Transférer
+                </button>
+              </div>
             </div>
+
+            {renamingFolderPhotos && recentSessionPhotos.length > 0 && onRenameFolderPhotos && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSubmittingRename(true);
+                  try {
+                    await onRenameFolderPhotos(
+                      recentSessionPhotos.map((p) => p.id),
+                      renamePrefixDraft
+                    );
+                    setRenamingFolderPhotos(false);
+                  } finally {
+                    setSubmittingRename(false);
+                  }
+                }}
+                className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2"
+              >
+                <div className="text-xs font-semibold text-slate-900">
+                  Renommer le nom encodé ({recentSessionPhotos.length} photo
+                  {recentSessionPhotos.length > 1 ? 's' : ''})
+                </div>
+                <input
+                  type="text"
+                  value={renamePrefixDraft}
+                  onChange={(e) => setRenamePrefixDraft(e.target.value)}
+                  placeholder="Nouveau nom (ou vide pour retirer)"
+                  maxLength={80}
+                  autoFocus
+                  className="w-full min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-950 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <div className="text-[11px] font-mono text-slate-700 truncate">
+                  Aperçu : {replacePhotoFilenamePrefix(recentSessionPhotos[0].filename, renamePrefixDraft)}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={submittingRename}
+                    className="min-h-[34px] px-3 rounded-lg bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {submittingRename ? 'Renommage...' : 'Appliquer'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRenamingFolderPhotos(false)}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                </div>
+              </form>
+            )}
 
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="rounded-xl bg-slate-50 border border-slate-100 p-3">
