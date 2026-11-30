@@ -1013,9 +1013,9 @@ export function App() {
         </div>
       </nav>
 
-      {/* Toast Feedback */}
-      {toastMessage && (
-        <div className="fixed bottom-20 md:bottom-6 right-4 z-50 rounded-xl bg-slate-900 text-white px-4 py-3 text-xs font-medium shadow-lg">
+      {/* Toast Feedback (never shown over the camera viewfinder/shutter button) */}
+      {toastMessage && activeTab !== 'camera' && (
+        <div className="fixed bottom-20 md:bottom-6 right-4 z-50 rounded-xl bg-slate-900 text-white px-4 py-3 text-xs font-medium shadow-lg pointer-events-none">
           {toastMessage}
         </div>
       )}

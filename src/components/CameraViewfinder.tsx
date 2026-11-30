@@ -12,6 +12,7 @@ import {
   Minimize2,
   Pencil,
   RefreshCw,
+  RotateCw,
   Stamp,
   SwitchCamera,
   ZoomIn,
@@ -97,6 +98,8 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   const [renamingFolderPhotos, setRenamingFolderPhotos] = useState(false);
   const [renamePrefixDraft, setRenamePrefixDraft] = useState('');
   const [submittingRename, setSubmittingRename] = useState(false);
+  const [rotationDeg, setRotationDeg] = useState<0 | 90 | 180 | 270>(0);
+  const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(null);
   const [isLandscape, setIsLandscape] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -104,19 +107,37 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
       window.innerWidth > window.innerHeight
     );
   });
+  const isLandscapeRef = useRef<boolean>(isLandscape);
+  isLandscapeRef.current = isLandscape;
+  const lastOrientationResyncRef = useRef<string | null>(null);
   const discoveredMinZoomRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     setSessionCount(0);
     setPendingNote('');
     setRenamingFolderPhotos(false);
+    setRotationDeg(0);
   }, [activeTarget?.id]);
+
+  useEffect(() => {
+    setRotationDeg(0);
+  }, [isLandscape, facingMode]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const mq = window.matchMedia('(orientation: landscape)');
     const updateOrientation = () => {
-      setIsLandscape(mq.matches || window.innerWidth > window.innerHeight);
+      const screenLand =
+        typeof screen !== 'undefined' &&
+        screen.orientation &&
+        typeof screen.orientation.type === 'string'
+          ? screen.orientation.type.startsWith('landscape')
+          : null;
+      const next =
+        screenLand !== null
+          ? screenLand
+          : mq.matches || window.innerWidth > window.innerHeight;
+      setIsLandscape(next);
     };
     updateOrientation();
     mq.addEventListener?.('change', updateOrientation);
@@ -197,7 +218,11 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   }, []);
 
   const startCamera = useCallback(
-    async (mode: 'environment' | 'user', deviceIdOverride?: string | null) => {
+    async (
+      mode: 'environment' | 'user',
+      deviceIdOverride?: string | null,
+      landscapeOverride?: boolean
+    ) => {
       stopCamera();
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setCameraState('unavailable');
@@ -209,19 +234,22 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
 
       setCameraState('initializing');
       setCameraError(null);
+      setVideoDims(null);
+
+      const wantLandscape = landscapeOverride ?? isLandscapeRef.current;
 
       try {
         const videoConstraints: MediaTrackConstraints =
           mode === 'environment' && deviceIdOverride
             ? {
                 deviceId: { exact: deviceIdOverride },
-                width: { ideal: 2560 },
-                height: { ideal: 1920 },
+                width: { ideal: wantLandscape ? 1920 : 1440 },
+                height: { ideal: wantLandscape ? 1440 : 1920 },
               }
             : {
                 facingMode: { ideal: mode },
-                width: { ideal: 2560 },
-                height: { ideal: 1920 },
+                width: { ideal: wantLandscape ? 1920 : 1440 },
+                height: { ideal: wantLandscape ? 1440 : 1920 },
               };
 
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -323,6 +351,12 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
+          if (videoRef.current.videoWidth && videoRef.current.videoHeight) {
+            setVideoDims({
+              w: videoRef.current.videoWidth,
+              h: videoRef.current.videoHeight,
+            });
+          }
         }
         setCameraState('ready');
       } catch (err) {
@@ -345,7 +379,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
 
   // Keep smartphone screen awake while taking site photos
   useEffect(() => {
-    if (!activeTarget) return;
+    if (!activeTarget?.id) return;
     let wakeLock: { release: () => Promise<void> } | null = null;
     const nav = navigator as Navigator & {
       wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
@@ -361,16 +395,41 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
     return () => {
       wakeLock?.release().catch(() => {});
     };
-  }, [activeTarget]);
+  }, [activeTarget?.id]);
+
+  const activeTargetId = activeTarget?.id ?? null;
 
   useEffect(() => {
-    if (activeTarget) {
+    if (activeTargetId) {
+      lastOrientationResyncRef.current = null;
       void startCamera(facingMode, facingMode === 'environment' ? selectedRearDeviceId : null);
     }
     return () => {
       stopCamera();
     };
-  }, [activeTarget, facingMode, selectedRearDeviceId, startCamera, stopCamera]);
+  }, [activeTargetId, facingMode, selectedRearDeviceId, startCamera, stopCamera]);
+
+  // If browser/PWA locked the video track orientation on rotate, re-open stream in matching orientation
+  useEffect(() => {
+    if (!activeTargetId || cameraState !== 'ready') return;
+    const timer = window.setTimeout(() => {
+      const video = videoRef.current;
+      if (!video || !video.videoWidth || !video.videoHeight) return;
+      const streamIsLandscape = video.videoWidth > video.videoHeight;
+      if (streamIsLandscape !== isLandscape) {
+        const resyncKey = `${isLandscape ? 'L' : 'P'}_${facingMode}_${selectedRearDeviceId || 'auto'}`;
+        if (lastOrientationResyncRef.current !== resyncKey) {
+          lastOrientationResyncRef.current = resyncKey;
+          void startCamera(
+            facingMode,
+            facingMode === 'environment' ? selectedRearDeviceId : null,
+            isLandscape
+          );
+        }
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [activeTargetId, isLandscape, cameraState, facingMode, selectedRearDeviceId, startCamera]);
 
   useEffect(() => {
     if (recentSessionPhotos.length === 0) {
@@ -410,8 +469,11 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
       totalPixels > MAX_PHOTO_MEGAPIXELS
         ? Math.sqrt(MAX_PHOTO_MEGAPIXELS / totalPixels)
         : 1;
-    const width = Math.max(1, Math.round(srcW * scale));
-    const height = Math.max(1, Math.round(srcH * scale));
+    const drawW = Math.max(1, Math.round(srcW * scale));
+    const drawH = Math.max(1, Math.round(srcH * scale));
+    const swapDims = rotationDeg === 90 || rotationDeg === 270;
+    const outW = swapDims ? drawH : drawW;
+    const outH = swapDims ? drawW : drawH;
 
     setCapturing(true);
     setFlashActive(true);
@@ -419,21 +481,29 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
 
     try {
       const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
+      canvas.width = outW;
+      canvas.height = outH;
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Canvas indisponible');
 
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(video, 0, 0, width, height);
+      if (rotationDeg !== 0) {
+        ctx.save();
+        ctx.translate(outW / 2, outH / 2);
+        ctx.rotate((rotationDeg * Math.PI) / 180);
+        ctx.drawImage(video, -drawW / 2, -drawH / 2, drawW, drawH);
+        ctx.restore();
+      } else {
+        ctx.drawImage(video, 0, 0, drawW, drawH);
+      }
 
       if (settings.burnStamp) {
         const pathText = activeTarget.pathSegments
           .filter((s) => s.id !== 'root')
           .map((s) => s.name)
           .join(' / ');
-        drawCornerStamp(ctx, width, height, pathText || activeTarget.name);
+        drawCornerStamp(ctx, outW, outH, pathText || activeTarget.name);
       }
 
       const blob = await new Promise<Blob | null>((resolve) =>
@@ -560,15 +630,45 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                 : 'relative rounded-2xl sm:rounded-3xl overflow-hidden bg-slate-950 aspect-square max-h-[54dvh] sm:max-h-none sm:aspect-[4/3] w-full border border-slate-800'
             }
           >
-            <video
-              ref={videoRef}
-              playsInline
-              muted
-              autoPlay
-              className={`w-full h-full ${isFullscreen ? 'object-contain' : 'object-cover'} ${
-                cameraState === 'ready' ? 'opacity-100' : 'opacity-0'
-              }`}
-            />
+            <div className="absolute inset-0 overflow-hidden" style={{ containerType: 'size' }}>
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                autoPlay
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  if (v.videoWidth && v.videoHeight) {
+                    setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+                  }
+                }}
+                onResize={(e) => {
+                  const v = e.currentTarget;
+                  if (v.videoWidth && v.videoHeight) {
+                    setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+                  }
+                }}
+                style={
+                  rotationDeg === 90 || rotationDeg === 270
+                    ? {
+                        width: '100cqh',
+                        height: '100cqw',
+                        position: 'absolute',
+                        top: '50%',
+                        left: '50%',
+                        transform: `translate(-50%, -50%) rotate(${rotationDeg}deg)`,
+                      }
+                    : rotationDeg === 180
+                    ? { transform: 'rotate(180deg)' }
+                    : undefined
+                }
+                className={`${
+                  rotationDeg === 90 || rotationDeg === 270 ? '' : 'w-full h-full'
+                } ${isFullscreen || rotationDeg !== 0 ? 'object-contain' : 'object-cover'} ${
+                  cameraState === 'ready' ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+            </div>
 
             {/* Rule of thirds framing grid */}
             {showGrid && cameraState === 'ready' && (
@@ -610,6 +710,13 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                   <div className="self-start px-3 py-1.5 rounded-xl bg-slate-950/65 backdrop-blur-md text-xs font-medium text-white tabular-nums">
                     Série : {sessionCount} photo{sessionCount > 1 ? 's' : ''}
                   </div>
+                  {videoDims && (
+                    <div className="px-2 py-1.5 rounded-xl bg-slate-950/65 backdrop-blur-md text-[11px] font-semibold text-slate-200">
+                      {(videoDims.w > videoDims.h) !== (rotationDeg === 90 || rotationDeg === 270)
+                        ? 'Paysage'
+                        : 'Portrait'}
+                    </div>
+                  )}
                   {pendingNote.trim() && (
                     <div className="px-2.5 py-1.5 rounded-xl bg-amber-500/90 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1 max-w-[180px] truncate">
                       <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
@@ -620,6 +727,25 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRotationDeg((prev) => (((prev + 90) % 360) as 0 | 90 | 180 | 270))
+                  }
+                  aria-label="Pivoter l'image de 90 degrés"
+                  title={
+                    rotationDeg === 0
+                      ? 'Pivoter l’image (90°)'
+                      : `Rotation active : ${rotationDeg}°`
+                  }
+                  className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer ${
+                    rotationDeg !== 0
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-slate-950/65 text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <RotateCw className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={() =>
@@ -700,8 +826,8 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                       ? 'bottom-4 pb-safe left-3 right-24 sm:right-28 pl-safe'
                       : 'bottom-2.5 sm:bottom-3 left-3 right-24 sm:right-28'
                     : isFullscreen
-                    ? 'bottom-28 pb-safe left-3 right-3'
-                    : 'bottom-24 left-3 right-3'
+                    ? 'bottom-32 pb-safe left-3 right-3'
+                    : 'bottom-28 left-3 right-3'
                 }`}
               >
                 {rearLenses.length > 1 && (
