@@ -111,6 +111,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   isLandscapeRef.current = isLandscape;
   const lastOrientationResyncRef = useRef<string | null>(null);
   const discoveredMinZoomRef = useRef<Record<string, number>>({});
+  const autoSwitchedMultiLensRef = useRef<boolean>(false);
 
   useEffect(() => {
     setSessionCount(0);
@@ -267,13 +268,16 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
         }
 
         // Check hardware zoom support on smartphone lens (including 0.5x / 0.6x ultra-wide)
-        if (track && typeof track.getCapabilities === 'function') {
+        let detectedMinZoom: number | null = null;
+        const applyCapabilitiesFromTrack = () => {
+          if (!track || typeof track.getCapabilities !== 'function') return;
           const caps = track.getCapabilities() as MediaTrackCapabilities & {
             zoom?: { min: number; max: number; step: number };
           };
           if (caps.zoom && caps.zoom.max > caps.zoom.min) {
             const minZ = caps.zoom.min;
             const maxZ = Math.min(caps.zoom.max, 6);
+            detectedMinZoom = minZ;
             if (currentDeviceId) {
               discoveredMinZoomRef.current[currentDeviceId] = minZ;
             }
@@ -292,7 +296,8 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                 .catch(() => {});
             }
           }
-        }
+        };
+        applyCapabilitiesFromTrack();
 
         // Discover multiple physical rear cameras (e.g. 0.5x/0.6x ultra-wide lens on Android/iOS)
         if (mode === 'environment' && navigator.mediaDevices.enumerateDevices) {
@@ -305,9 +310,36 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                 !lbl.includes('front') &&
                 !lbl.includes('facetime') &&
                 !lbl.includes('user') &&
-                !lbl.includes('avant')
+                !lbl.includes('avant') &&
+                !lbl.includes('selfie') &&
+                !lbl.includes('frontal') &&
+                !lbl.includes('truedepth')
               );
             });
+
+            // On multi-lens phones (especially iOS), prefer Triple/Dual-Wide camera if initial camera lacks < 1x zoom
+            if (
+              !deviceIdOverride &&
+              !autoSwitchedMultiLensRef.current &&
+              (detectedMinZoom === null || detectedMinZoom >= 1)
+            ) {
+              const multiLens = backCameras.find((d) => {
+                const lbl = (d.label || '').toLowerCase();
+                return (
+                  d.deviceId !== currentDeviceId &&
+                  (lbl.includes('triple') ||
+                    lbl.includes('dual wide') ||
+                    lbl.includes('dual-wide') ||
+                    lbl.includes('multi'))
+                );
+              });
+              if (multiLens) {
+                autoSwitchedMultiLensRef.current = true;
+                setSelectedRearDeviceId(multiLens.deviceId);
+                return;
+              }
+            }
+
             if (backCameras.length > 1) {
               setRearLenses(
                 backCameras.map((d, idx) => {
@@ -324,15 +356,22 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                     shortLabel = '0.5x';
                   } else if (lbl.includes('0.6') || lbl.includes('0,6')) {
                     shortLabel = '0.6x';
-                  } else if (lbl.includes('triple') || lbl.includes('dual wide') || lbl.includes('dual-wide')) {
-                    shortLabel = knownMinZoom && knownMinZoom < 1 ? `${formatZoomLabel(knownMinZoom)}+` : '0.5x–2x';
+                  } else if (
+                    lbl.includes('triple') ||
+                    lbl.includes('dual wide') ||
+                    lbl.includes('dual-wide')
+                  ) {
+                    shortLabel =
+                      knownMinZoom && knownMinZoom < 1
+                        ? `${formatZoomLabel(knownMinZoom)}+`
+                        : '0.5x–2x';
                   } else if (lbl.includes('tele') || lbl.includes('periscope')) {
                     shortLabel = 'Télé';
                   } else if (lbl.includes('macro')) {
                     shortLabel = 'Macro';
                   } else if (knownMinZoom !== undefined && knownMinZoom < 1) {
                     shortLabel = formatZoomLabel(knownMinZoom);
-                  } else if (idx === 0 || lbl.includes('wide') || lbl.includes('main')) {
+                  } else if (lbl.includes('wide') || lbl.includes('main')) {
                     shortLabel = '1x';
                   }
                   return { deviceId: d.deviceId, label: shortLabel };
@@ -351,6 +390,9 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
+          if (detectedMinZoom === null) {
+            applyCapabilitiesFromTrack();
+          }
           if (videoRef.current.videoWidth && videoRef.current.videoHeight) {
             setVideoDims({
               w: videoRef.current.videoWidth,
@@ -784,6 +826,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    autoSwitchedMultiLensRef.current = false;
                     setSelectedRearDeviceId(null);
                     setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'));
                   }}
@@ -817,8 +860,9 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
               </div>
             </div>
 
-            {/* Hardware Zoom Presets (0.5x / 0.6x / 1x / 2x) & Physical Rear Lenses */}
-            {cameraState === 'ready' && (zoomRange || rearLenses.length > 1) && (
+            {/* Hardware Zoom Presets (0.5x / 0.6x / 1x / 2x), Physical Rear Lenses & Native 0.5x Fallback */}
+            {cameraState === 'ready' &&
+              (zoomRange || rearLenses.length > 1 || facingMode === 'environment') && (
               <div
                 className={`pointer-events-none absolute flex flex-col items-center gap-1.5 ${
                   isLandscape
@@ -854,64 +898,77 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                   </div>
                 )}
 
-                {zoomRange && (
-                  <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 rounded-xl bg-slate-950/75 backdrop-blur-md border border-white/10 text-white max-w-full">
-                    {zoomRange.min < 1 && (
-                      <button
-                        type="button"
-                        onClick={() => handleZoomChange(zoomRange.min)}
-                        title="Grand-angle"
-                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer shrink-0 ${
-                          Math.abs(zoomValue - zoomRange.min) < 0.08
-                            ? 'bg-amber-500 text-slate-950'
-                            : 'bg-white/10 text-white hover:bg-white/20'
-                        }`}
-                      >
-                        {formatZoomLabel(zoomRange.min)}
-                      </button>
-                    )}
-                    {zoomRange.max >= 1 && (zoomRange.min < 1 || zoomRange.max >= 2) && (
-                      <button
-                        type="button"
-                        onClick={() => handleZoomChange(1)}
-                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer shrink-0 ${
-                          Math.abs(zoomValue - 1) < 0.15
-                            ? 'bg-amber-500 text-slate-950'
-                            : 'bg-white/10 text-white hover:bg-white/20'
-                        }`}
-                      >
-                        1x
-                      </button>
-                    )}
-                    {zoomRange.max >= 2 && (
-                      <button
-                        type="button"
-                        onClick={() => handleZoomChange(2)}
-                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer shrink-0 ${
-                          Math.abs(zoomValue - 2) < 0.2
-                            ? 'bg-amber-500 text-slate-950'
-                            : 'bg-white/10 text-white hover:bg-white/20'
-                        }`}
-                      >
-                        2x
-                      </button>
-                    )}
-                    <ZoomIn className="w-3.5 h-3.5 text-amber-400 shrink-0 hidden sm:block" />
-                    <input
-                      type="range"
-                      min={zoomRange.min}
-                      max={zoomRange.max}
-                      step={zoomRange.step}
-                      value={zoomValue}
-                      onChange={(e) => handleZoomChange(Number(e.target.value))}
-                      aria-label="Zoom caméra"
-                      className="w-20 sm:w-28 accent-amber-500"
-                    />
-                    <span className="text-xs font-mono tabular-nums w-9 text-right shrink-0">
-                      {formatZoomLabel(zoomValue)}
-                    </span>
-                  </div>
-                )}
+                <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 rounded-xl bg-slate-950/75 backdrop-blur-md border border-white/10 text-white max-w-full">
+                  {facingMode === 'environment' && (!zoomRange || zoomRange.min >= 1) && (
+                    <button
+                      type="button"
+                      onClick={() => nativeCameraInputRef.current?.click()}
+                      title="Si votre navigateur bloque le 0,5x/0,6x en mode web, ouvre l'appareil photo du téléphone avec grand-angle"
+                      className="min-h-[28px] px-2 rounded-lg text-[11px] font-bold bg-white/10 text-amber-300 hover:bg-white/20 cursor-pointer shrink-0 inline-flex items-center gap-1"
+                    >
+                      <span>0.5x natif</span>
+                    </button>
+                  )}
+
+                  {zoomRange && (
+                    <>
+                      {zoomRange.min < 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleZoomChange(zoomRange.min)}
+                          title="Grand-angle"
+                          className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer shrink-0 ${
+                            Math.abs(zoomValue - zoomRange.min) < 0.08
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'bg-white/10 text-white hover:bg-white/20'
+                          }`}
+                        >
+                          {formatZoomLabel(zoomRange.min)}
+                        </button>
+                      )}
+                      {zoomRange.max >= 1 && (zoomRange.min < 1 || zoomRange.max >= 2) && (
+                        <button
+                          type="button"
+                          onClick={() => handleZoomChange(1)}
+                          className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer shrink-0 ${
+                            Math.abs(zoomValue - 1) < 0.15
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'bg-white/10 text-white hover:bg-white/20'
+                          }`}
+                        >
+                          1x
+                        </button>
+                      )}
+                      {zoomRange.max >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() => handleZoomChange(2)}
+                          className={`min-h-[28px] px-2 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer shrink-0 ${
+                            Math.abs(zoomValue - 2) < 0.2
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'bg-white/10 text-white hover:bg-white/20'
+                          }`}
+                        >
+                          2x
+                        </button>
+                      )}
+                      <ZoomIn className="w-3.5 h-3.5 text-amber-400 shrink-0 hidden sm:block" />
+                      <input
+                        type="range"
+                        min={zoomRange.min}
+                        max={zoomRange.max}
+                        step={zoomRange.step}
+                        value={zoomValue}
+                        onChange={(e) => handleZoomChange(Number(e.target.value))}
+                        aria-label="Zoom caméra"
+                        className="w-20 sm:w-28 accent-amber-500"
+                      />
+                      <span className="text-xs font-mono tabular-nums w-9 text-right shrink-0">
+                        {formatZoomLabel(zoomValue)}
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1289,25 +1346,34 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
             )}
           </div>
           {/* Quick Import Shortcuts */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => galleryInputRef.current?.click()}
-              disabled={Boolean(importingProgress)}
-              className="min-h-[44px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 text-xs font-semibold hover:bg-slate-100 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <ImagePlus className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>Importer galerie</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => nativeCameraInputRef.current?.click()}
-              disabled={Boolean(importingProgress)}
-              className="min-h-[44px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 text-xs font-semibold hover:bg-slate-100 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <Camera className="w-4 h-4 text-slate-700 shrink-0" />
-              <span>Appareil natif</span>
-            </button>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5">
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                disabled={Boolean(importingProgress)}
+                className="min-h-[44px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 text-xs font-semibold hover:bg-slate-100 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <ImagePlus className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Importer galerie</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => nativeCameraInputRef.current?.click()}
+                disabled={Boolean(importingProgress)}
+                className="min-h-[44px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 text-xs font-semibold hover:bg-slate-100 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Camera className="w-4 h-4 text-slate-700 shrink-0" />
+                <span>Appareil natif</span>
+              </button>
+            </div>
+            {cameraState === 'ready' &&
+              facingMode === 'environment' &&
+              (!zoomRange || zoomRange.min >= 1) && (
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  Sur certains téléphones, le navigateur bloque le grand-angle 0,5x/0,6x en mode web : utilisez le bouton <strong className="text-slate-700">0.5x natif</strong> dans le viseur (ou <strong className="text-slate-700">Obj. 2</strong> s’il s’affiche).
+                </p>
+              )}
           </div>
         </aside>
       </div>
