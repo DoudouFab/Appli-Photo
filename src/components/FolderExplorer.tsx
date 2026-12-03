@@ -127,6 +127,7 @@ interface FolderExplorerProps {
   onMovePhotos: (photoIds: string[], target: TargetFolder) => Promise<void>;
   onUpdatePhotoNote: (photoId: string, note: string) => Promise<void>;
   onUpdateFolderNote: (folderId: string, note: string) => Promise<void>;
+  onRenameFolder: (folderId: string, nextName: string) => Promise<void>;
   onRenamePhotosPrefix: (photoIds: string[], nextPrefix: string) => Promise<void>;
   onFoldersChanged: () => Promise<void>;
   onFoldersDeleted: (deletedIds: Set<string> | 'ALL', alsoDeletePhotos: boolean) => Promise<void>;
@@ -158,6 +159,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
   onMovePhotos,
   onUpdatePhotoNote,
   onUpdateFolderNote,
+  onRenameFolder,
   onRenamePhotosPrefix,
   onFoldersChanged,
   onFoldersDeleted,
@@ -198,6 +200,10 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
   const [submittingFolder, setSubmittingFolder] = useState(false);
 
   const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
+  const [renamingTargetFolderId, setRenamingTargetFolderId] = useState<string | null>(null);
+  const [renameTargetDraft, setRenameTargetDraft] = useState('');
+  const [renameTargetError, setRenameTargetError] = useState<string | null>(null);
+  const [savingFolderRename, setSavingFolderRename] = useState(false);
   const [confirmDeleteChantier, setConfirmDeleteChantier] = useState(false);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [deleteAllChecked, setDeleteAllChecked] = useState(false);
@@ -206,6 +212,8 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
   useEffect(() => {
     setCreatingFolder(false);
     setConfirmDeleteFolderId(null);
+    setRenamingTargetFolderId(null);
+    setRenameTargetError(null);
     setConfirmDeleteChantier(false);
     setConfirmDeleteAll(false);
     setDeleteAllChecked(false);
@@ -223,7 +231,26 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
     } else {
       setBreadcrumbs([{ id: 'root', name: 'Mes chantiers' }]);
     }
-  }, [selectedChantier?.id, selectedChantier?.name]);
+  }, [selectedChantier?.id]);
+
+  // Keep breadcrumb names synced after renaming any folder or ancestor without losing current depth
+  useEffect(() => {
+    if (allFolders.length === 0) return;
+    const byId = new Map(allFolders.map((f) => [f.id, f]));
+    setBreadcrumbs((prev) => {
+      let changed = false;
+      const next = prev.map((seg) => {
+        if (seg.id === 'root') return seg;
+        const found = byId.get(seg.id);
+        if (found && found.name !== seg.name) {
+          changed = true;
+          return { ...seg, name: found.name };
+        }
+        return seg;
+      });
+      return changed ? next : prev;
+    });
+  }, [allFolders]);
 
   const currentFolder = breadcrumbs[breadcrumbs.length - 1];
   const currentFolderRecord = useMemo(
@@ -259,6 +286,8 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
     setBreadcrumbs((prev) => [...prev, { id: folder.id, name: folder.name }]);
     setCreatingFolder(false);
     setConfirmDeleteFolderId(null);
+    setRenamingTargetFolderId(null);
+    setRenameTargetError(null);
     setSelectionMode(false);
     setSelectedPhotoIds(new Set());
     setConfirmDeleteSelected(false);
@@ -271,6 +300,8 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
     setBreadcrumbs((prev) => prev.slice(0, visibleIdx + 2));
     setCreatingFolder(false);
     setConfirmDeleteFolderId(null);
+    setRenamingTargetFolderId(null);
+    setRenameTargetError(null);
     setSelectionMode(false);
     setSelectedPhotoIds(new Set());
     setConfirmDeleteSelected(false);
@@ -327,9 +358,50 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
   const handleDeleteFolder = async (folderId: string) => {
     const deletedIds = await deleteLocalFolderRecursive(folderId);
     setConfirmDeleteFolderId(null);
+    setRenamingTargetFolderId(null);
     setConfirmDeleteChantier(false);
     await onFoldersDeleted(deletedIds, true);
     await onFoldersChanged();
+  };
+
+  const startRenamingFolder = (folder: LocalFolderRecord) => {
+    if (renamingTargetFolderId === folder.id) {
+      setRenamingTargetFolderId(null);
+      setRenameTargetError(null);
+      return;
+    }
+    setConfirmDeleteFolderId(null);
+    setConfirmDeleteChantier(false);
+    setConfirmDeleteAll(false);
+    setRenameTargetDraft(folder.name);
+    setRenameTargetError(null);
+    setRenamingTargetFolderId(folder.id);
+  };
+
+  const submitFolderRename = async (e: React.FormEvent, folder: LocalFolderRecord) => {
+    e.preventDefault();
+    const trimmed = renameTargetDraft.trim();
+    if (!trimmed) {
+      setRenameTargetError('Entrez un nom valide.');
+      return;
+    }
+    if (trimmed === folder.name) {
+      setRenamingTargetFolderId(null);
+      setRenameTargetError(null);
+      return;
+    }
+    setSavingFolderRename(true);
+    setRenameTargetError(null);
+    try {
+      await onRenameFolder(folder.id, trimmed);
+      setRenamingTargetFolderId(null);
+    } catch (err) {
+      setRenameTargetError(
+        err instanceof Error ? err.message : 'Impossible de renommer ce dossier.'
+      );
+    } finally {
+      setSavingFolderRename(false);
+    }
   };
 
   const handleDeleteAllFolders = async () => {
@@ -508,9 +580,24 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
         <div className="lg:col-span-8 space-y-3.5 sm:space-y-4 min-w-0">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 min-w-0">
             <div className="min-w-0">
-              <h1 className="text-lg font-semibold text-slate-950 truncate">
-                {selectedChantier.name}
-              </h1>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h1 className="text-lg font-semibold text-slate-950 truncate">
+                  {selectedChantier.name}
+                </h1>
+                <button
+                  type="button"
+                  onClick={() => startRenamingFolder(selectedChantier)}
+                  aria-label={`Renommer le chantier ${selectedChantier.name}`}
+                  title="Renommer ce chantier"
+                  className={`min-h-[32px] min-w-[32px] rounded-lg flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                    renamingTargetFolderId === selectedChantier.id
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-500 hover:text-slate-950 hover:bg-slate-200/70'
+                  }`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              </div>
               <p className="text-xs text-slate-600 tabular-nums">
                 {selectedChantierPhotoCount} photo{selectedChantierPhotoCount > 1 ? 's' : ''} au total dans ce chantier
                 {selectedChantierSubfolderCount > 0 &&
@@ -569,6 +656,50 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
               )}
             </div>
           </div>
+
+          {renamingTargetFolderId === selectedChantier.id && (
+            <form
+              onSubmit={(e) => submitFolderRename(e, selectedChantier)}
+              className="rounded-2xl border border-amber-300 bg-amber-50/70 p-3.5 space-y-2"
+            >
+              <div className="text-xs font-semibold text-slate-900">
+                Renommer le chantier « {selectedChantier.name} »
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={renameTargetDraft}
+                  onChange={(e) => setRenameTargetDraft(e.target.value)}
+                  placeholder="Nouveau nom du chantier..."
+                  maxLength={100}
+                  autoFocus
+                  className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-950 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="submit"
+                    disabled={savingFolderRename || !renameTargetDraft.trim()}
+                    className="min-h-[42px] px-4 rounded-xl bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingFolderRename ? 'Enregistrement...' : 'Enregistrer'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenamingTargetFolderId(null);
+                      setRenameTargetError(null);
+                    }}
+                    className="min-h-[42px] px-3 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                </div>
+              </div>
+              {renameTargetError && (
+                <p className="text-xs font-medium text-red-700">{renameTargetError}</p>
+              )}
+            </form>
+          )}
 
           {confirmDeleteChantier && (
             <div className="rounded-2xl border border-red-200 bg-red-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -636,30 +767,96 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
 
           {/* Breadcrumb Trail within the Selected Chantier */}
           {visibleBreadcrumbs.length > 1 && (
-            <nav
-              aria-label="Chemin dans le chantier"
-              className="flex items-center gap-1.5 overflow-x-auto py-2 px-3 rounded-xl bg-white border border-slate-200 text-sm"
-            >
-              {visibleBreadcrumbs.map((seg, idx) => {
-                const isLast = idx === visibleBreadcrumbs.length - 1;
-                return (
-                  <React.Fragment key={seg.id}>
-                    {idx > 0 && <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />}
-                    <button
-                      type="button"
-                      onClick={() => jumpToBreadcrumb(idx)}
-                      className={`min-h-[36px] px-2 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        isLast
-                          ? 'font-semibold text-slate-900 bg-slate-100'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                      }`}
-                    >
-                      <span className="max-w-[160px] truncate">{seg.name}</span>
-                    </button>
-                  </React.Fragment>
-                );
-              })}
-            </nav>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 py-2 px-3 rounded-xl bg-white border border-slate-200">
+                <nav
+                  aria-label="Chemin dans le chantier"
+                  className="flex items-center gap-1.5 overflow-x-auto text-sm min-w-0 flex-1"
+                >
+                  {visibleBreadcrumbs.map((seg, idx) => {
+                    const isLast = idx === visibleBreadcrumbs.length - 1;
+                    return (
+                      <React.Fragment key={seg.id}>
+                        {idx > 0 && <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />}
+                        <button
+                          type="button"
+                          onClick={() => jumpToBreadcrumb(idx)}
+                          className={`min-h-[36px] px-2 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                            isLast
+                              ? 'font-semibold text-slate-900 bg-slate-100'
+                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="max-w-[160px] truncate">{seg.name}</span>
+                        </button>
+                      </React.Fragment>
+                    );
+                  })}
+                </nav>
+
+                {currentFolderRecord && currentFolderRecord.id !== selectedChantier.id && (
+                  <button
+                    type="button"
+                    onClick={() => startRenamingFolder(currentFolderRecord)}
+                    title="Renommer ce sous-dossier"
+                    className={`min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+                      renamingTargetFolderId === currentFolderRecord.id
+                        ? 'bg-amber-500 border-amber-500 text-slate-950'
+                        : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Renommer</span>
+                  </button>
+                )}
+              </div>
+
+              {currentFolderRecord &&
+                currentFolderRecord.id !== selectedChantier.id &&
+                renamingTargetFolderId === currentFolderRecord.id && (
+                  <form
+                    onSubmit={(e) => submitFolderRename(e, currentFolderRecord)}
+                    className="rounded-2xl border border-amber-300 bg-amber-50/70 p-3.5 space-y-2"
+                  >
+                    <div className="text-xs font-semibold text-slate-900">
+                      Renommer le sous-dossier « {currentFolderRecord.name} »
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={renameTargetDraft}
+                        onChange={(e) => setRenameTargetDraft(e.target.value)}
+                        placeholder="Nouveau nom du sous-dossier..."
+                        maxLength={100}
+                        autoFocus
+                        className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-950 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="submit"
+                          disabled={savingFolderRename || !renameTargetDraft.trim()}
+                          className="min-h-[42px] px-4 rounded-xl bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          {savingFolderRename ? 'Enregistrement...' : 'Enregistrer'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingTargetFolderId(null);
+                            setRenameTargetError(null);
+                          }}
+                          className="min-h-[42px] px-3 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                        >
+                          Annuler
+                        </button>
+                      </div>
+                    </div>
+                    {renameTargetError && (
+                      <p className="text-xs font-medium text-red-700">{renameTargetError}</p>
+                    )}
+                  </form>
+                )}
+            </div>
           )}
 
           {/* Inline Create Subfolder Form */}
@@ -838,6 +1035,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
                   const descendantCount = getDescendantIdsFromList(allFolders, folder.id).size - 1;
                   const needsConfirm = queuedCount > 0 || descendantCount > 0;
                   const isConfirming = confirmDeleteFolderId === folder.id;
+                  const isRenamingRow = renamingTargetFolderId === folder.id;
 
                   return (
                     <li
@@ -878,6 +1076,19 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
                           </button>
                           <button
                             type="button"
+                            onClick={() => startRenamingFolder(folder)}
+                            aria-label={`Renommer ${folder.name}`}
+                            title="Renommer ce sous-dossier"
+                            className={`min-h-[38px] min-w-[36px] flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
+                              isRenamingRow
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'text-slate-500 hover:text-slate-950 hover:bg-slate-200/70'
+                            }`}
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() =>
                               needsConfirm
                                 ? setConfirmDeleteFolderId(isConfirming ? null : folder.id)
@@ -898,6 +1109,47 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
                           </button>
                         </div>
                       </div>
+
+                      {isRenamingRow && (
+                        <form
+                          onSubmit={(e) => submitFolderRename(e, folder)}
+                          className="pb-3 pt-2 bg-amber-50/80 border border-amber-200 rounded-xl px-3 mb-2 space-y-2"
+                        >
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <input
+                              type="text"
+                              value={renameTargetDraft}
+                              onChange={(e) => setRenameTargetDraft(e.target.value)}
+                              placeholder="Nouveau nom du sous-dossier..."
+                              maxLength={100}
+                              autoFocus
+                              className="flex-1 min-w-0 min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm text-slate-950 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                            />
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="submit"
+                                disabled={savingFolderRename || !renameTargetDraft.trim()}
+                                className="min-h-[38px] px-3 rounded-lg bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                              >
+                                {savingFolderRename ? 'Enregistrement...' : 'Enregistrer'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingTargetFolderId(null);
+                                  setRenameTargetError(null);
+                                }}
+                                className="min-h-[38px] px-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs hover:bg-slate-50 cursor-pointer"
+                              >
+                                Annuler
+                              </button>
+                            </div>
+                          </div>
+                          {renameTargetError && (
+                            <p className="text-xs font-medium text-red-700">{renameTargetError}</p>
+                          )}
+                        </form>
+                      )}
 
                       {isConfirming && (
                         <div className="pb-3 pt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-red-900 bg-red-50/80 rounded-xl px-3 mb-2">
@@ -1005,7 +1257,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
                       }`}
                     >
                       <Pencil className="w-3.5 h-3.5" />
-                      <span>Renommer</span>
+                      <span>Renommer photos</span>
                     </button>
 
                     <button

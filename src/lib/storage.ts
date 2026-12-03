@@ -414,6 +414,108 @@ export async function updateFolderNote(folderId: string, note: string): Promise<
   });
 }
 
+export async function renameLocalFolder(
+  folderId: string,
+  nextName: string
+): Promise<{
+  cleanName: string;
+  updatedFolders: LocalFolderRecord[];
+  updatedPhotoPaths: Map<string, string>;
+  activeTarget: TargetFolder | null;
+  recentTargets: TargetFolder[];
+}> {
+  const cleanName = nextName.trim().replace(/[/\\]+/g, '-').trim().slice(0, 100);
+  if (!cleanName || cleanName === '.' || cleanName === '..') {
+    throw new Error('Le nom du dossier ne peut pas être vide.');
+  }
+
+  const allFolders = await getAllLocalFolders();
+  const targetFolder = allFolders.find((f) => f.id === folderId);
+  if (!targetFolder) {
+    throw new Error('Dossier introuvable.');
+  }
+
+  const lowerNext = cleanName.toLocaleLowerCase('fr');
+  const siblingConflict = allFolders.some(
+    (f) =>
+      f.parentId === targetFolder.parentId &&
+      f.id !== folderId &&
+      f.name.trim().toLocaleLowerCase('fr') === lowerNext
+  );
+  if (siblingConflict) {
+    throw new Error('Un dossier portant ce nom existe déjà au même niveau.');
+  }
+
+  const updatedFolders = allFolders.map((f) =>
+    f.id === folderId ? { ...f, name: cleanName } : f
+  );
+  const updatedPhotoPaths = new Map<string, string>();
+  const descendantIds = getDescendantIdsFromList(updatedFolders, folderId);
+
+  if (cleanName !== targetFolder.name) {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([FOLDERS_STORE, PHOTOS_STORE], 'readwrite');
+      const folderStore = tx.objectStore(FOLDERS_STORE);
+      const photoStore = tx.objectStore(PHOTOS_STORE);
+
+      folderStore.put({ ...targetFolder, name: cleanName });
+
+      const photosReq = photoStore.getAll();
+      photosReq.onsuccess = () => {
+        const allPhotos = (photosReq.result as QueuedPhoto[]) || [];
+        for (const photo of allPhotos) {
+          if (!descendantIds.has(photo.folderId)) continue;
+          const rebuilt = buildTargetFolderFromId(updatedFolders, photo.folderId);
+          const nextPathSegments = rebuilt
+            ? rebuilt.pathSegments.filter((s) => s.id !== 'root').map((s) => s.name)
+            : [];
+          const nextFolderPath =
+            nextPathSegments.length > 0
+              ? nextPathSegments.join(' / ')
+              : rebuilt?.name || photo.folderPath;
+
+          if (nextFolderPath !== photo.folderPath) {
+            updatedPhotoPaths.set(photo.id, nextFolderPath);
+            photoStore.put({
+              ...photo,
+              folderPath: nextFolderPath,
+            });
+          }
+        }
+      };
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  let active = loadActiveTarget();
+  if (active && (descendantIds.has(active.id) || active.pathSegments.some((s) => s.id === folderId))) {
+    const rebuiltActive = buildTargetFolderFromId(updatedFolders, active.id);
+    if (rebuiltActive) {
+      active = rebuiltActive;
+      localStorage.setItem(ACTIVE_TARGET_KEY, JSON.stringify(rebuiltActive));
+    }
+  }
+
+  const recents = loadRecentTargets().map((item) => {
+    if (descendantIds.has(item.id) || item.pathSegments.some((s) => s.id === folderId)) {
+      return buildTargetFolderFromId(updatedFolders, item.id) || item;
+    }
+    return item;
+  });
+  localStorage.setItem(RECENT_TARGETS_KEY, JSON.stringify(recents));
+
+  return {
+    cleanName,
+    updatedFolders,
+    updatedPhotoPaths,
+    activeTarget: active,
+    recentTargets: recents,
+  };
+}
+
 export async function getDescendantFolderIds(folderId: string): Promise<Set<string>> {
   const all = await getAllLocalFolders();
   const result = new Set<string>([folderId]);

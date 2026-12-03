@@ -31,6 +31,7 @@ import {
   movePhotosToFolder,
   normalizeBlobToMax15MP,
   removeDeletedFoldersFromTargets,
+  renameLocalFolder,
   renamePhotosPrefix,
   sanitizePhotoPrefix,
   saveActiveTarget,
@@ -439,6 +440,22 @@ export function App() {
         ? `${renamedMap.size} photo(s) renommée(s) avec « ${clean} ».`
         : `Nom encodé retiré sur ${renamedMap.size} photo(s).`
     );
+  };
+
+  const handleRenameFolder = async (folderId: string, nextName: string) => {
+    const result = await renameLocalFolder(folderId, nextName);
+    setAllFolders(result.updatedFolders);
+    if (result.updatedPhotoPaths.size > 0) {
+      setPhotos((prev) =>
+        prev.map((p) => {
+          const nextPath = result.updatedPhotoPaths.get(p.id);
+          return nextPath ? { ...p, folderPath: nextPath } : p;
+        })
+      );
+    }
+    setActiveTarget(result.activeTarget);
+    setRecentTargets(result.recentTargets);
+    showToast(`Dossier renommé en « ${result.cleanName} ».`);
   };
 
   const handleImportGalleryFiles = async (target: TargetFolder, files: File[]) => {
@@ -854,6 +871,7 @@ export function App() {
                 setActiveTab('folders');
               }}
               onLaunchCameraForChantier={handleLaunchCameraForChantier}
+              onRenameFolder={handleRenameFolder}
               onOpenTransfer={(scope, chantierId) => {
                 if (chantierId) setSelectedChantierId(chantierId);
                 setTransferScope(scope);
@@ -878,6 +896,7 @@ export function App() {
               onMovePhotos={handleMovePhotos}
               onUpdatePhotoNote={handleUpdatePhotoNote}
               onUpdateFolderNote={handleUpdateFolderNote}
+              onRenameFolder={handleRenameFolder}
               onRenamePhotosPrefix={handleRenamePhotosPrefix}
               onFoldersChanged={refreshFolders}
               onFoldersDeleted={handleFoldersDeleted}

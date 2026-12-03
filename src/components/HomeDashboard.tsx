@@ -9,6 +9,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Pencil,
 } from 'lucide-react';
 import { LocalFolderRecord, QueuedPhoto } from '../types';
 import { formatBytes, getDescendantIdsFromList } from '../lib/storage';
@@ -21,6 +22,7 @@ interface HomeDashboardProps {
   storage: StorageQuotaState;
   onOpenChantierFolders: (chantierId: string) => void;
   onLaunchCameraForChantier: (chantierId?: string) => void;
+  onRenameFolder?: (folderId: string, nextName: string) => Promise<void>;
   onOpenTransfer: (scope: 'all' | 'chantier', chantierId?: string) => void;
   onOpenCreateChantier: () => void;
 }
@@ -34,9 +36,15 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
   storage,
   onOpenChantierFolders,
   onLaunchCameraForChantier,
+  onRenameFolder,
   onOpenTransfer,
   onOpenCreateChantier,
 }) => {
+  const [renamingChantierId, setRenamingChantierId] = React.useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = React.useState('');
+  const [renameError, setRenameError] = React.useState<string | null>(null);
+  const [savingRename, setSavingRename] = React.useState(false);
+
   const totalPhotos = photos.length;
   const totalSubfolders = Math.max(0, allFolders.length - rootChantiers.length);
 
@@ -369,66 +377,166 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
             {chantierSummaries.map(
-              ({ chantier, photoCount, bytes, subfolderCount, sharePercent }) => (
-                <article
-                  key={chantier.id}
-                  className="min-w-0 rounded-2xl border border-slate-300 bg-white p-4 flex flex-col justify-between gap-3.5"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenChantierFolders(chantier.id)}
-                    className="w-full text-left space-y-2.5 cursor-pointer group"
+              ({ chantier, photoCount, bytes, subfolderCount, sharePercent }) => {
+                const isRenaming = renamingChantierId === chantier.id;
+                return (
+                  <article
+                    key={chantier.id}
+                    className="min-w-0 rounded-2xl border border-slate-300 bg-white p-4 flex flex-col justify-between gap-3.5"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-base font-bold text-slate-950 truncate group-hover:underline decoration-amber-500 decoration-2 underline-offset-4">
-                        {chantier.name}
-                      </h3>
-                      <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-slate-950 shrink-0" />
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenChantierFolders(chantier.id)}
+                          className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer group"
+                        >
+                          <h3 className="text-base font-bold text-slate-950 truncate group-hover:underline decoration-amber-500 decoration-2 underline-offset-4">
+                            {chantier.name}
+                          </h3>
+                          <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-slate-950 shrink-0" />
+                        </button>
+                        {onRenameFolder && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isRenaming) {
+                                setRenamingChantierId(null);
+                                setRenameError(null);
+                              } else {
+                                setRenameDraft(chantier.name);
+                                setRenameError(null);
+                                setRenamingChantierId(chantier.id);
+                              }
+                            }}
+                            aria-label={`Renommer ${chantier.name}`}
+                            title="Renommer ce chantier"
+                            className={`min-h-[32px] min-w-[32px] rounded-lg flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                              isRenaming
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'text-slate-500 hover:text-slate-950 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {isRenaming && onRenameFolder && (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            const trimmed = renameDraft.trim();
+                            if (!trimmed) {
+                              setRenameError('Entrez un nom valide.');
+                              return;
+                            }
+                            if (trimmed === chantier.name) {
+                              setRenamingChantierId(null);
+                              setRenameError(null);
+                              return;
+                            }
+                            setSavingRename(true);
+                            setRenameError(null);
+                            try {
+                              await onRenameFolder(chantier.id, trimmed);
+                              setRenamingChantierId(null);
+                            } catch (err) {
+                              setRenameError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Impossible de renommer ce chantier.'
+                              );
+                            } finally {
+                              setSavingRename(false);
+                            }
+                          }}
+                          className="rounded-xl border border-amber-300 bg-amber-50/70 p-2.5 space-y-2"
+                        >
+                          <input
+                            type="text"
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            maxLength={100}
+                            autoFocus
+                            placeholder="Nouveau nom du chantier..."
+                            className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm text-slate-950 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                          />
+                          {renameError && (
+                            <p className="text-[11px] font-medium text-red-700">{renameError}</p>
+                          )}
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="submit"
+                              disabled={savingRename || !renameDraft.trim()}
+                              className="min-h-[34px] px-3 rounded-lg bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                            >
+                              {savingRename ? 'Enregistrement...' : 'Enregistrer'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingChantierId(null);
+                                setRenameError(null);
+                              }}
+                              className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenChantierFolders(chantier.id)}
+                        className="w-full text-left space-y-2.5 cursor-pointer"
+                      >
+                        <div className="text-xs font-medium text-slate-700 tabular-nums">
+                          <strong className="text-slate-950 font-bold">
+                            {numberFormatter.format(photoCount)}
+                          </strong>{' '}
+                          {photoCount > 1 ? 'photos' : 'photo'}
+                          <span aria-hidden="true"> · </span>
+                          {subfolderCount}{' '}
+                          {subfolderCount > 1 ? 'sous-dossiers' : 'sous-dossier'}
+                          <span aria-hidden="true"> · </span>
+                          {formatBytes(bytes)}
+                        </div>
+
+                        <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+                          <div
+                            style={{
+                              width: photoCount > 0 ? `${Math.max(sharePercent, 6)}%` : '0%',
+                            }}
+                            className="h-full bg-amber-500 transition-[width] duration-300"
+                          />
+                        </div>
+                      </button>
                     </div>
 
-                    <div className="text-xs font-medium text-slate-700 tabular-nums">
-                      <strong className="text-slate-950 font-bold">
-                        {numberFormatter.format(photoCount)}
-                      </strong>{' '}
-                      {photoCount > 1 ? 'photos' : 'photo'}
-                      <span aria-hidden="true"> · </span>
-                      {subfolderCount}{' '}
-                      {subfolderCount > 1 ? 'sous-dossiers' : 'sous-dossier'}
-                      <span aria-hidden="true"> · </span>
-                      {formatBytes(bytes)}
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => onOpenChantierFolders(chantier.id)}
+                        className="min-h-[44px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <FolderOpen className="w-4 h-4 shrink-0 text-slate-700" />
+                        <span>Dossiers</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onLaunchCameraForChantier(chantier.id)}
+                        className="min-h-[44px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Camera className="w-4 h-4 shrink-0" />
+                        <span>Photo</span>
+                      </button>
                     </div>
-
-                    <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
-                      <div
-                        style={{
-                          width: photoCount > 0 ? `${Math.max(sharePercent, 6)}%` : '0%',
-                        }}
-                        className="h-full bg-amber-500 transition-[width] duration-300"
-                      />
-                    </div>
-                  </button>
-
-                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => onOpenChantierFolders(chantier.id)}
-                      className="min-h-[44px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <FolderOpen className="w-4 h-4 shrink-0 text-slate-700" />
-                      <span>Dossiers</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onLaunchCameraForChantier(chantier.id)}
-                      className="min-h-[44px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Camera className="w-4 h-4 shrink-0" />
-                      <span>Photo</span>
-                    </button>
-                  </div>
-                </article>
-              )
+                  </article>
+                );
+              }
             )}
           </div>
         )}
