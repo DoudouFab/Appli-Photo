@@ -96,6 +96,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [pendingNote, setPendingNote] = useState('');
   const [renamingFolderPhotos, setRenamingFolderPhotos] = useState(false);
+  const [selectedSessionPhotoIds, setSelectedSessionPhotoIds] = useState<Set<string>>(new Set());
   const [renamePrefixDraft, setRenamePrefixDraft] = useState('');
   const [submittingRename, setSubmittingRename] = useState(false);
   const [rotationDeg, setRotationDeg] = useState<0 | 90 | 180 | 270>(0);
@@ -117,6 +118,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
     setSessionCount(0);
     setPendingNote('');
     setRenamingFolderPhotos(false);
+    setSelectedSessionPhotoIds(new Set());
     setRotationDeg(0);
   }, [activeTarget?.id]);
 
@@ -1238,20 +1240,25 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                     onClick={() => {
                       if (renamingFolderPhotos) {
                         setRenamingFolderPhotos(false);
+                        setSelectedSessionPhotoIds(new Set());
                         return;
                       }
-                      const prefixes = Array.from(
-                        new Set(recentSessionPhotos.map((p) => extractPhotoFilenamePrefix(p.filename)))
-                      );
+                      const initialIds =
+                        recentSessionPhotos.length === 1
+                          ? new Set([recentSessionPhotos[0].id])
+                          : new Set<string>();
+                      setSelectedSessionPhotoIds(initialIds);
                       setRenamePrefixDraft(
-                        prefixes.length === 1 ? prefixes[0] : settings.prefix
+                        recentSessionPhotos.length === 1
+                          ? extractPhotoFilenamePrefix(recentSessionPhotos[0].filename)
+                          : ''
                       );
                       setRenamingFolderPhotos(true);
                     }}
                     className="text-xs font-semibold text-amber-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Pencil className="w-3 h-3" />
-                    <span>Renommer</span>
+                    <span>{renamingFolderPhotos ? 'Annuler' : 'Renommer'}</span>
                   </button>
                 )}
                 <button
@@ -1264,57 +1271,93 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
               </div>
             </div>
 
-            {renamingFolderPhotos && recentSessionPhotos.length > 0 && onRenameFolderPhotos && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setSubmittingRename(true);
-                  try {
-                    await onRenameFolderPhotos(
-                      recentSessionPhotos.map((p) => p.id),
-                      renamePrefixDraft
-                    );
-                    setRenamingFolderPhotos(false);
-                  } finally {
-                    setSubmittingRename(false);
-                  }
-                }}
-                className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2"
-              >
-                <div className="text-xs font-semibold text-slate-900">
-                  Renommer le nom encodé ({recentSessionPhotos.length} photo
-                  {recentSessionPhotos.length > 1 ? 's' : ''})
-                </div>
-                <input
-                  type="text"
-                  value={renamePrefixDraft}
-                  onChange={(e) => setRenamePrefixDraft(e.target.value)}
-                  placeholder="Nouveau nom (ou vide pour retirer)"
-                  maxLength={80}
-                  autoFocus
-                  className="w-full min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-950 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
-                <div className="text-[11px] font-mono text-slate-700 truncate">
-                  Aperçu : {replacePhotoFilenamePrefix(recentSessionPhotos[0].filename, renamePrefixDraft)}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="submit"
-                    disabled={submittingRename}
-                    className="min-h-[34px] px-3 rounded-lg bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-                  >
-                    {submittingRename ? 'Renommage...' : 'Appliquer'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRenamingFolderPhotos(false)}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs cursor-pointer"
-                  >
-                    Annuler
-                  </button>
-                </div>
-              </form>
-            )}
+            {renamingFolderPhotos && recentSessionPhotos.length > 0 && onRenameFolderPhotos && (() => {
+              const selectedSessionPhotos = recentSessionPhotos.filter((p) =>
+                selectedSessionPhotoIds.has(p.id)
+              );
+              const previewPhoto = selectedSessionPhotos[0] || recentSessionPhotos[0];
+              return (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (selectedSessionPhotos.length === 0) return;
+                    setSubmittingRename(true);
+                    try {
+                      await onRenameFolderPhotos(
+                        selectedSessionPhotos.map((p) => p.id),
+                        renamePrefixDraft
+                      );
+                      setRenamingFolderPhotos(false);
+                      setSelectedSessionPhotoIds(new Set());
+                    } finally {
+                      setSubmittingRename(false);
+                    }
+                  }}
+                  className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-900">
+                      Renommer uniquement la sélection ({selectedSessionPhotos.length})
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedSessionPhotos.length === recentSessionPhotos.length) {
+                          setSelectedSessionPhotoIds(new Set());
+                        } else {
+                          setSelectedSessionPhotoIds(new Set(recentSessionPhotos.map((p) => p.id)));
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer"
+                    >
+                      {selectedSessionPhotos.length === recentSessionPhotos.length
+                        ? 'Tout décocher'
+                        : 'Tout cocher'}
+                    </button>
+                  </div>
+                  {selectedSessionPhotos.length === 0 && (
+                    <p className="text-[11px] text-slate-700">
+                      Cochez ci-dessous les photos à renommer.
+                    </p>
+                  )}
+                  <input
+                    type="text"
+                    value={renamePrefixDraft}
+                    onChange={(e) => setRenamePrefixDraft(e.target.value)}
+                    placeholder="Nouveau nom (ou vide pour retirer)"
+                    maxLength={80}
+                    autoFocus
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-950 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  {selectedSessionPhotos.length > 0 && (
+                    <div className="text-[11px] font-mono text-slate-700 truncate">
+                      Aperçu : {replacePhotoFilenamePrefix(previewPhoto.filename, renamePrefixDraft)}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={submittingRename || selectedSessionPhotos.length === 0}
+                      className="min-h-[34px] px-3 rounded-lg bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {submittingRename
+                        ? 'Renommage...'
+                        : `Appliquer (${selectedSessionPhotos.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingFolderPhotos(false);
+                        setSelectedSessionPhotoIds(new Set());
+                      }}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs cursor-pointer"
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                </form>
+              );
+            })()}
 
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="rounded-xl bg-slate-50 border border-slate-100 p-3">
@@ -1331,17 +1374,48 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
               </div>
             </div>
 
-            {recentSessionPhotos.slice(0, 4).length > 0 && (
-              <ul className="divide-y divide-slate-100 pt-1">
-                {recentSessionPhotos.slice(0, 4).map((p) => (
-                  <li key={p.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                    <span className="font-mono text-slate-700 truncate">{p.filename}</span>
-                    <span className="shrink-0 inline-flex items-center gap-1 font-medium text-emerald-700">
-                      <Check className="w-3.5 h-3.5" />
-                      Classée
-                    </span>
-                  </li>
-                ))}
+            {recentSessionPhotos.length > 0 && (
+              <ul
+                className={`divide-y divide-slate-100 pt-1 ${
+                  renamingFolderPhotos ? 'max-h-52 overflow-y-auto' : ''
+                }`}
+              >
+                {(renamingFolderPhotos
+                  ? recentSessionPhotos
+                  : recentSessionPhotos.slice(0, 4)
+                ).map((p) => {
+                  const isChecked = selectedSessionPhotoIds.has(p.id);
+                  return (
+                    <li key={p.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                      {renamingFolderPhotos ? (
+                        <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => {
+                              setSelectedSessionPhotoIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(p.id)) next.delete(p.id);
+                                else next.add(p.id);
+                                return next;
+                              });
+                            }}
+                            className="w-4 h-4 rounded border-slate-300 text-amber-500 focus:ring-amber-500 shrink-0"
+                          />
+                          <span className="font-mono text-slate-800 truncate">{p.filename}</span>
+                        </label>
+                      ) : (
+                        <>
+                          <span className="font-mono text-slate-700 truncate">{p.filename}</span>
+                          <span className="shrink-0 inline-flex items-center gap-1 font-medium text-emerald-700">
+                            <Check className="w-3.5 h-3.5" />
+                            Classée
+                          </span>
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

@@ -1233,230 +1233,242 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
                 )}
 
                 {displayedPhotos.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (renamingFolderPhotos) {
-                          setRenamingFolderPhotos(false);
-                          return;
-                        }
-                        const prefixes = Array.from(
-                          new Set(displayedPhotos.map((p) => extractPhotoFilenamePrefix(p.filename)))
-                        );
-                        setRenamePrefixDraft(prefixes.length === 1 ? prefixes[0] : '');
-                        setSelectionMode(false);
-                        setSelectedPhotoIds(new Set());
-                        setConfirmDeleteSelected(false);
-                        setRenamingFolderPhotos(true);
-                      }}
-                      className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                        renamingFolderPhotos
-                          ? 'bg-amber-500 border-amber-500 text-slate-950'
-                          : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
-                      }`}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>Renommer photos</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRenamingFolderPhotos(false);
-                        setSelectionMode((v) => !v);
-                        setSelectedPhotoIds(new Set());
-                        setConfirmDeleteSelected(false);
-                      }}
-                      className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                        selectionMode
-                          ? 'bg-slate-900 border-slate-900 text-white'
-                          : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
-                      }`}
-                    >
-                      {selectionMode ? 'Terminer' : 'Sélectionner'}
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenamingFolderPhotos(false);
+                      setSelectionMode((v) => !v);
+                      setSelectedPhotoIds(new Set());
+                      setConfirmDeleteSelected(false);
+                    }}
+                    className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                      selectionMode
+                        ? 'bg-slate-900 border-slate-900 text-white'
+                        : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
+                    }`}
+                  >
+                    {selectionMode ? 'Terminer' : 'Sélectionner'}
+                  </button>
                 )}
               </div>
             </div>
 
-            {renamingFolderPhotos && displayedPhotos.length > 0 && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setSubmittingRename(true);
-                  try {
-                    await onRenamePhotosPrefix(
-                      displayedPhotos.map((p) => p.id),
-                      renamePrefixDraft
-                    );
-                    setRenamingFolderPhotos(false);
-                  } finally {
-                    setSubmittingRename(false);
-                  }
-                }}
-                className="px-3 sm:px-4 py-3 bg-amber-50/60 border-b border-amber-200 space-y-2.5"
-              >
-                <div className="space-y-0.5">
-                  <div className="text-xs font-bold text-slate-950">
-                    Renommer le nom encodé sur les {displayedPhotos.length} photo(s)
-                  </div>
-                  <p className="text-[11px] text-slate-700">
-                    Modifie uniquement le mot-clé ajouté lors de la prise de photo (la date, l’heure et le numéro restent identiques).
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {QUICK_RENAME_PREFIXES.map((p) => {
-                    const selected = renamePrefixDraft === p.value;
-                    return (
-                      <button
-                        key={p.label}
-                        type="button"
-                        onClick={() => setRenamePrefixDraft(p.value)}
-                        className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
-                          selected
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-white border border-slate-300 text-slate-800 hover:bg-slate-100'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={renamePrefixDraft}
-                    onChange={(e) => setRenamePrefixDraft(e.target.value)}
-                    placeholder="Nouveau nom (ex : Tableau_TGBT) — laisser vide pour retirer"
-                    maxLength={80}
-                    autoFocus
-                    className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-950 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  />
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="submit"
-                      disabled={submittingRename}
-                      className="min-h-[40px] px-4 rounded-xl bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                    >
-                      {submittingRename
-                        ? 'Renommage...'
-                        : `Appliquer (${displayedPhotos.length})`}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRenamingFolderPhotos(false)}
-                      className="min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
-                    >
-                      Annuler
-                    </button>
-                  </div>
-                </div>
-
-                <div className="text-[11px] font-mono text-slate-700 truncate">
-                  Aperçu : {replacePhotoFilenamePrefix(displayedPhotos[0].filename, renamePrefixDraft)}
-                </div>
-              </form>
-            )}
-
-            {selectionMode && displayedPhotos.length > 0 && (
-              <div className="px-3 sm:px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 tabular-nums">
-                  <span>{selectedPhotoIds.size} sélectionnée(s)</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (selectedPhotoIds.size === displayedPhotos.length) {
-                        setSelectedPhotoIds(new Set());
-                      } else {
-                        setSelectedPhotoIds(new Set(displayedPhotos.map((p) => p.id)));
-                      }
-                    }}
-                    className="text-amber-700 hover:underline cursor-pointer"
-                  >
-                    {selectedPhotoIds.size === displayedPhotos.length
-                      ? 'Tout décocher'
-                      : 'Tout cocher'}
-                  </button>
-                </div>
-
-                {selectedPhotoIds.size > 0 && !confirmDeleteSelected && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={sharingSelection}
-                      onClick={() =>
-                        handleSharePhotos(
-                          displayedPhotos.filter((p) => selectedPhotoIds.has(p.id))
-                        )
-                      }
-                      className="min-h-[38px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      {sharingSelection ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Share2 className="w-3.5 h-3.5" />
-                      )}
-                      <span>Partager (WhatsApp / Outlook)</span>
-                    </button>
-
-                    {allFolders.length > 1 && (
+            {selectionMode && displayedPhotos.length > 0 && (() => {
+              const selectedPhotos = displayedPhotos.filter((p) => selectedPhotoIds.has(p.id));
+              return (
+                <>
+                  <div className="px-3 sm:px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 tabular-nums">
+                      <span>{selectedPhotos.length} sélectionnée(s)</span>
                       <button
                         type="button"
-                        onClick={() => setShowBatchMoveModal(true)}
-                        className="min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white text-slate-900 hover:bg-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <FolderInput className="w-3.5 h-3.5 text-amber-600" />
-                        <span>Déplacer ({selectedPhotoIds.size})</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteSelected(true)}
-                      className="min-h-[38px] px-3 rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Supprimer ({selectedPhotoIds.size})</span>
-                    </button>
-                  </div>
-                )}
-
-                {confirmDeleteSelected && selectedPhotoIds.size > 0 && (
-                  <div className="w-full pt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-red-900">
-                    <span>
-                      Supprimer définitivement ces <strong>{selectedPhotoIds.size}</strong> photo(s) ?
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await onDeletePhotosBatch(Array.from(selectedPhotoIds));
-                          setSelectedPhotoIds(new Set());
-                          setConfirmDeleteSelected(false);
-                          setSelectionMode(false);
-                          onFeedback?.('Photos sélectionnées supprimées.');
+                        onClick={() => {
+                          if (selectedPhotos.length === displayedPhotos.length) {
+                            setSelectedPhotoIds(new Set());
+                            setRenamingFolderPhotos(false);
+                            setConfirmDeleteSelected(false);
+                          } else {
+                            setSelectedPhotoIds(new Set(displayedPhotos.map((p) => p.id)));
+                          }
                         }}
-                        className="min-h-[34px] px-3 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 cursor-pointer"
+                        className="text-amber-700 hover:underline cursor-pointer"
                       >
-                        Oui, supprimer
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteSelected(false)}
-                        className="min-h-[34px] px-3 rounded-lg border border-red-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
-                      >
-                        Annuler
+                        {selectedPhotos.length === displayedPhotos.length
+                          ? 'Tout décocher'
+                          : 'Tout cocher'}
                       </button>
                     </div>
+
+                    {selectedPhotos.length === 0 && (
+                      <span className="text-[11px] text-slate-600">
+                        Touchez les photos à partager, renommer, déplacer ou supprimer.
+                      </span>
+                    )}
+
+                    {selectedPhotos.length > 0 && !confirmDeleteSelected && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={sharingSelection}
+                          onClick={() => handleSharePhotos(selectedPhotos)}
+                          className="min-h-[38px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {sharingSelection ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Share2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Partager (WhatsApp / Outlook)</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (renamingFolderPhotos) {
+                              setRenamingFolderPhotos(false);
+                              return;
+                            }
+                            const prefixes = Array.from(
+                              new Set(selectedPhotos.map((p) => extractPhotoFilenamePrefix(p.filename)))
+                            );
+                            setRenamePrefixDraft(prefixes.length === 1 ? prefixes[0] : '');
+                            setRenamingFolderPhotos(true);
+                          }}
+                          className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                            renamingFolderPhotos
+                              ? 'bg-slate-900 border-slate-900 text-white'
+                              : 'bg-white border-slate-300 text-slate-900 hover:bg-slate-100'
+                          }`}
+                        >
+                          <Pencil className="w-3.5 h-3.5 text-amber-600" />
+                          <span>Renommer ({selectedPhotos.length})</span>
+                        </button>
+
+                        {allFolders.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingFolderPhotos(false);
+                              setShowBatchMoveModal(true);
+                            }}
+                            className="min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white text-slate-900 hover:bg-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <FolderInput className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Déplacer ({selectedPhotos.length})</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingFolderPhotos(false);
+                            setConfirmDeleteSelected(true);
+                          }}
+                          className="min-h-[38px] px-3 rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Supprimer ({selectedPhotos.length})</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {confirmDeleteSelected && selectedPhotos.length > 0 && (
+                      <div className="w-full pt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-red-900">
+                        <span>
+                          Supprimer définitivement ces <strong>{selectedPhotos.length}</strong> photo(s) ?
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onDeletePhotosBatch(selectedPhotos.map((p) => p.id));
+                              setSelectedPhotoIds(new Set());
+                              setConfirmDeleteSelected(false);
+                              setSelectionMode(false);
+                              onFeedback?.('Photos sélectionnées supprimées.');
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 cursor-pointer"
+                          >
+                            Oui, supprimer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteSelected(false)}
+                            className="min-h-[34px] px-3 rounded-lg border border-red-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            )}
+
+                  {renamingFolderPhotos && selectedPhotos.length > 0 && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setSubmittingRename(true);
+                        try {
+                          await onRenamePhotosPrefix(
+                            selectedPhotos.map((p) => p.id),
+                            renamePrefixDraft
+                          );
+                          setRenamingFolderPhotos(false);
+                          setSelectedPhotoIds(new Set());
+                          setSelectionMode(false);
+                        } finally {
+                          setSubmittingRename(false);
+                        }
+                      }}
+                      className="px-3 sm:px-4 py-3 bg-amber-50/60 border-b border-amber-200 space-y-2.5"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-bold text-slate-950">
+                          Renommer le nom encodé sur les {selectedPhotos.length} photo(s) sélectionnée(s)
+                        </div>
+                        <p className="text-[11px] text-slate-700">
+                          Modifie uniquement le mot-clé ajouté lors de la prise de photo sur votre sélection (la date, l’heure et le numéro restent identiques).
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {QUICK_RENAME_PREFIXES.map((p) => {
+                          const selected = renamePrefixDraft === p.value;
+                          return (
+                            <button
+                              key={p.label}
+                              type="button"
+                              onClick={() => setRenamePrefixDraft(p.value)}
+                              className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                                selected
+                                  ? 'bg-slate-900 text-white'
+                                  : 'bg-white border border-slate-300 text-slate-800 hover:bg-slate-100'
+                              }`}
+                            >
+                              {p.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={renamePrefixDraft}
+                          onChange={(e) => setRenamePrefixDraft(e.target.value)}
+                          placeholder="Nouveau nom (ex : Tableau_TGBT) — laisser vide pour retirer"
+                          maxLength={80}
+                          autoFocus
+                          className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-950 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        />
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="submit"
+                            disabled={submittingRename}
+                            className="min-h-[40px] px-4 rounded-xl bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            {submittingRename
+                              ? 'Renommage...'
+                              : `Appliquer (${selectedPhotos.length})`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRenamingFolderPhotos(false)}
+                            className="min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="text-[11px] font-mono text-slate-700 truncate">
+                        Aperçu : {replacePhotoFilenamePrefix(selectedPhotos[0].filename, renamePrefixDraft)}
+                      </div>
+                    </form>
+                  )}
+                </>
+              );
+            })()}
 
             {displayedPhotos.length === 0 ? (
               <div className="py-7 px-4 text-center text-xs text-slate-600">
